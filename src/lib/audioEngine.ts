@@ -320,18 +320,50 @@ async function requestTtsChunk(params: {
   modelPreference: ModelPreference;
   signal?: AbortSignal;
 }): Promise<{ decoded: DecodedPcm; modelUsed: string }> {
-  const res = await fetch('/api/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text: params.text,
-      voiceName: params.voiceName,
-      languageCode: params.languageCode,
-      styleInstruction: params.styleInstruction,
-      modelPreference: params.modelPreference,
-    }),
-    signal: params.signal,
-  });
+  const timeoutController = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => timeoutController.abort();
+  if (params.signal) {
+    if (params.signal.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+    params.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, 45000);
+
+  let res: Response;
+  try {
+    res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: params.text,
+        voiceName: params.voiceName,
+        languageCode: params.languageCode,
+        styleInstruction: params.styleInstruction,
+        modelPreference: params.modelPreference,
+      }),
+      signal: timeoutController.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Speech synthesis timed out. Please try again.');
+    }
+    if (params.signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+    throw new Error(
+      'Unable to reach the VOX speech server. Please check your connection and try again.'
+    );
+  } finally {
+    window.clearTimeout(timer);
+    params.signal?.removeEventListener('abort', onCallerAbort);
+  }
 
   let payload: TtsApiResponse = {};
   try {

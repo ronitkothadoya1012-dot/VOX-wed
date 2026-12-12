@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -173,9 +174,9 @@ async function synthesizeWithModel(params: {
         }
       }
 
-      // Exponential backoff on transient rate limits or upstream 5xx
-      const isTransient = status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
-      if (isTransient && attempt < 2) {
+      // Exponential backoff on transient upstream 5xx (fail over immediately on 429 rate limits)
+      const isTransient5xx = status === 500 || status === 502 || status === 503 || status === 504;
+      if (isTransient5xx && attempt < 1) {
         await sleep(500 * Math.pow(2, attempt));
         continue;
       }
@@ -192,10 +193,13 @@ async function createServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, service: 'vox-studio-speech' });
   });
 
   app.post('/api/tts', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+
     if (!process.env.GEMINI_API_KEY) {
       res.status(500).json({
         error: 'Gemini API key is not configured on the server. Please check Settings > Secrets.',
@@ -238,8 +242,9 @@ async function createServer() {
         ? 'gemini-3.8-flash-tts'
         : 'gemini-3.8-flash-lite-tts';
 
+    // Listen on res (NOT req — in Node 16+, req emits 'close' as soon as the POST body finishes reading!)
     let clientDisconnected = false;
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) {
         clientDisconnected = true;
       }
@@ -249,7 +254,7 @@ async function createServer() {
     let lastError: unknown = null;
 
     for (const model of modelsToTry) {
-      if (clientDisconnected) return;
+      if (clientDisconnected || res.writableEnded) return;
       try {
         const result = await synthesizeWithModel({
           model,
@@ -258,7 +263,7 @@ async function createServer() {
           languageCode,
           styleInstruction,
         });
-        if (clientDisconnected) return;
+        if (clientDisconnected || res.writableEnded) return;
         res.json(result);
         return;
       } catch (err) {
@@ -271,7 +276,7 @@ async function createServer() {
       }
     }
 
-    if (clientDisconnected) return;
+    if (clientDisconnected || res.writableEnded) return;
 
     const status = getHttpStatusFromError(lastError);
     const message = getErrorMessage(lastError);
@@ -295,10 +300,16 @@ async function createServer() {
     });
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -310,7 +321,7 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`VOX Studio Speech listening on http://0.0.0.0:${PORT}`);
   });
 }
