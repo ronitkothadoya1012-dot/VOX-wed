@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -98,6 +99,7 @@ export default defineConfig(() => {
         devOptions: {
           enabled: true,
           type: 'module',
+          resolveTempFolder: () => path.resolve(os.tmpdir(), 'vox-pwa-dev-dist'),
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

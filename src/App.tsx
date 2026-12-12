@@ -18,8 +18,16 @@ import {
   clearMemoryVoicePreviewCache,
   getOrSynthesizeVoicePreview,
   synthesizeScript,
+  type QuotaChunkEvent,
   type SynthesisProgress,
 } from './lib/audioEngine';
+import {
+  applyQuotaExhaustion,
+  applyQuotaSuccess,
+  loadDailyQuotaState,
+  saveDailyQuotaState,
+  type DailyQuotaState,
+} from './lib/quotaTracker';
 import {
   addHistoryItem,
   clearAllHistory,
@@ -42,6 +50,7 @@ import { ScriptEditorCard } from './components/ScriptEditorCard';
 import { VoiceSelectionCard } from './components/VoiceSelectionCard';
 import { VoiceBrowserSheet } from './components/VoiceBrowserSheet';
 import { LanguageStyleControls } from './components/LanguageStyleControls';
+import { DailyQuotaCard } from './components/DailyQuotaCard';
 import {
   AudioPlayerCard,
   type ActiveAudioTrack,
@@ -90,9 +99,12 @@ export default function App() {
   const [activeTrack, setActiveTrack] = useState<ActiveAudioTrack | null>(null);
   const [autoPlayTrigger, setAutoPlayTrigger] = useState(0);
 
-  // History & voice cache state
+  // History, voice cache, and daily quota state
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [previewCacheCount, setPreviewCacheCount] = useState(0);
+  const [dailyQuota, setDailyQuota] = useState<DailyQuotaState>(() =>
+    loadDailyQuotaState()
+  );
 
   // Voice preview playback state
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -101,6 +113,54 @@ export default function App() {
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [loadingPreviewVoice, setLoadingPreviewVoice] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const handleQuotaEvent = useCallback((event: QuotaChunkEvent) => {
+    setDailyQuota((prev) => {
+      if (event.type === 'success' && event.modelUsed) {
+        return applyQuotaSuccess(
+          prev,
+          event.modelUsed,
+          event.textSynthesized ?? '',
+          event.exhaustedModels
+        );
+      }
+      if (event.exhaustedModels && event.exhaustedModels.length > 0) {
+        return applyQuotaExhaustion(prev, event.exhaustedModels);
+      }
+      return prev;
+    });
+  }, []);
+
+  const handleUpdateQuota = useCallback((next: DailyQuotaState) => {
+    saveDailyQuotaState(next);
+    setDailyQuota(next);
+  }, []);
+
+  const handleResetTodayQuota = useCallback(() => {
+    setDailyQuota((prev) => {
+      const reset: DailyQuotaState = {
+        ...prev,
+        models: {
+          'gemini-3.8-flash-lite-tts': {
+            ...prev.models['gemini-3.8-flash-lite-tts'],
+            usedRequests: 0,
+            usedChars: 0,
+            usedWords: 0,
+            exhaustedToday: false,
+          },
+          'gemini-3.8-flash-tts': {
+            ...prev.models['gemini-3.8-flash-tts'],
+            usedRequests: 0,
+            usedChars: 0,
+            usedWords: 0,
+            exhaustedToday: false,
+          },
+        },
+      };
+      saveDailyQuotaState(reset);
+      return reset;
+    });
+  }, []);
 
   // Load persisted history & voice cache count on mount
   useEffect(() => {
@@ -182,7 +242,8 @@ export default function App() {
         const wavBlob = await getOrSynthesizeVoicePreview(
           voice.name,
           voice.sampleLine,
-          controller.signal
+          controller.signal,
+          handleQuotaEvent
         );
 
         if (controller.signal.aborted) return;
@@ -220,7 +281,7 @@ export default function App() {
         setPreviewError(msg);
       }
     },
-    [previewingVoice, loadingPreviewVoice, stopVoicePreview]
+    [previewingVoice, loadingPreviewVoice, stopVoicePreview, handleQuotaEvent]
   );
 
   const handleGenerate = useCallback(async () => {
@@ -255,6 +316,7 @@ export default function App() {
         modelPreference: settings.modelPreference,
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
+        onQuotaEvent: handleQuotaEvent,
       });
 
       const language = getLanguageByCode(languageCode);
@@ -325,6 +387,7 @@ export default function App() {
     customStyle,
     settings.modelPreference,
     settings.autoPlay,
+    handleQuotaEvent,
   ]);
 
   const handleCancelGeneration = useCallback(() => {
@@ -588,6 +651,14 @@ export default function App() {
               defaultSpeed={settings.defaultSpeed}
               autoPlayTrigger={autoPlayTrigger}
               onStopPreview={stopVoicePreview}
+            />
+
+            {/* Daily Quota Tracker (Flash Lite & Flash) */}
+            <DailyQuotaCard
+              quota={dailyQuota}
+              activeModelPreference={settings.modelPreference}
+              onUpdateQuota={handleUpdateQuota}
+              onResetToday={handleResetTodayQuota}
             />
           </div>
         </div>

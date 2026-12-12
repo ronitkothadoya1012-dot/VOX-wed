@@ -309,16 +309,34 @@ interface TtsApiResponse {
   audioBase64?: string;
   mimeType?: string;
   modelUsed?: string;
+  exhaustedModels?: Array<{
+    model: string;
+    quotaLimit: number | null;
+    retryAfterSec: number | null;
+  }>;
   error?: string;
+}
+
+export interface QuotaChunkEvent {
+  type: 'success' | 'exhausted';
+  modelUsed?: string;
+  textSynthesized?: string;
+  exhaustedModels?: Array<{
+    model: string;
+    quotaLimit: number | null;
+    retryAfterSec: number | null;
+  }>;
 }
 
 async function requestTtsChunk(params: {
   text: string;
+  transcriptText: string;
   voiceName: string;
   languageCode: string | null;
   styleInstruction: string | null;
   modelPreference: ModelPreference;
   signal?: AbortSignal;
+  onQuotaEvent?: (event: QuotaChunkEvent) => void;
 }): Promise<{ decoded: DecodedPcm; modelUsed: string }> {
   const timeoutController = new AbortController();
   let timedOut = false;
@@ -373,15 +391,29 @@ async function requestTtsChunk(params: {
   }
 
   if (!res.ok || !payload.audioBase64) {
+    if (payload.exhaustedModels && payload.exhaustedModels.length > 0) {
+      params.onQuotaEvent?.({
+        type: 'exhausted',
+        exhaustedModels: payload.exhaustedModels,
+      });
+    }
     throw new Error(
       payload.error || `Speech synthesis failed with status ${res.status}.`
     );
   }
 
+  const modelUsed = payload.modelUsed || 'gemini-3.8-flash-lite-tts';
+  params.onQuotaEvent?.({
+    type: 'success',
+    modelUsed,
+    textSynthesized: params.transcriptText,
+    exhaustedModels: payload.exhaustedModels,
+  });
+
   const bytes = base64ToUint8Array(payload.audioBase64);
   return {
     decoded: extractPcmFromAudioBytes(bytes),
-    modelUsed: payload.modelUsed || 'gemini-3.8-flash-lite-tts',
+    modelUsed,
   };
 }
 
@@ -408,6 +440,7 @@ export async function synthesizeScript(params: {
   modelPreference: ModelPreference;
   signal: AbortSignal;
   onProgress?: (progress: SynthesisProgress) => void;
+  onQuotaEvent?: (event: QuotaChunkEvent) => void;
 }): Promise<SynthesisResult> {
   const chunks = splitIntoChunks(params.script, CHUNK_THRESHOLD);
   if (chunks.length === 0) {
@@ -430,11 +463,13 @@ export async function synthesizeScript(params: {
 
     const result = await requestTtsChunk({
       text: framed.text,
+      transcriptText: chunks[i],
       voiceName: params.voiceName,
       languageCode: params.languageCode,
       styleInstruction: null, // Prompt framing rule already carries director instruction cleanly
       modelPreference: params.modelPreference,
       signal: params.signal,
+      onQuotaEvent: params.onQuotaEvent,
     });
 
     segments.push(result.decoded);
@@ -457,7 +492,8 @@ const memoryPreviewCache = new Map<string, Blob>();
 export async function getOrSynthesizeVoicePreview(
   voiceName: string,
   sampleLine: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onQuotaEvent?: (event: QuotaChunkEvent) => void
 ): Promise<Blob> {
   const inMemory = memoryPreviewCache.get(voiceName);
   if (inMemory) return inMemory;
@@ -470,11 +506,13 @@ export async function getOrSynthesizeVoicePreview(
 
   const { decoded } = await requestTtsChunk({
     text: sampleLine,
+    transcriptText: sampleLine,
     voiceName,
     languageCode: 'en-US',
     styleInstruction: null,
     modelPreference: 'lite',
     signal,
+    onQuotaEvent,
   });
 
   const { wavBlob } = encodePcmSegmentsToWav([decoded], 0);

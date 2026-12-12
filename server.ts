@@ -85,7 +85,33 @@ function getErrorMessage(err: unknown): string {
   return 'Unknown speech synthesis error';
 }
 
+interface ExhaustedModelInfo {
+  model: string;
+  quotaLimit: number | null;
+  retryAfterSec: number | null;
+}
+
 const modelCooldownUntil = new Map<string, number>();
+const modelDailyExhaustedInfo = new Map<string, { info: ExhaustedModelInfo; until: number }>();
+
+function parseRetrySeconds(msg: string): number | null {
+  const secMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+  if (secMatch) return Number(secMatch[1]);
+  const humanMatch = msg.match(/Please retry in (?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+  if (humanMatch) {
+    const h = Number(humanMatch[1] || 0);
+    const m = Number(humanMatch[2] || 0);
+    const s = Math.ceil(Number(humanMatch[3] || 0));
+    return h * 3600 + m * 60 + s;
+  }
+  return null;
+}
+
+function parseQuotaLimit(msg: string): number | null {
+  const limitMatch =
+    msg.match(/limit:\s*(\d+)/i) || msg.match(/"quotaValue"\s*:\s*"(\d+)"/i);
+  return limitMatch ? Number(limitMatch[1]) : null;
+}
 
 function formatRateLimitMessage(messages: string[]): string {
   const combined = messages.join('\n');
@@ -275,6 +301,19 @@ async function createServer() {
       }
     });
 
+    const getActiveExhaustedModels = (): ExhaustedModelInfo[] => {
+      const currentNow = Date.now();
+      const out: ExhaustedModelInfo[] = [];
+      for (const [m, entry] of modelDailyExhaustedInfo.entries()) {
+        if (entry.until > currentNow) {
+          out.push(entry.info);
+        } else {
+          modelDailyExhaustedInfo.delete(m);
+        }
+      }
+      return out;
+    };
+
     // Prefer a model that is not currently cooled down from a daily quota 429
     const now = Date.now();
     const primaryCooledDown = (modelCooldownUntil.get(primaryModel) ?? 0) > now;
@@ -298,8 +337,12 @@ async function createServer() {
           styleInstruction,
         });
         modelCooldownUntil.delete(model);
+        modelDailyExhaustedInfo.delete(model);
         if (clientDisconnected || res.writableEnded) return;
-        res.json(result);
+        res.json({
+          ...result,
+          exhaustedModels: getActiveExhaustedModels(),
+        });
         return;
       } catch (err) {
         lastError = err;
@@ -308,7 +351,14 @@ async function createServer() {
         if (status === 429) {
           rateLimitMessages.push(msg);
           if (/per day|PerDay/i.test(msg)) {
+            const retryAfterSec = parseRetrySeconds(msg);
+            const quotaLimit = parseQuotaLimit(msg);
+            const until = Date.now() + Math.max(10 * 60 * 1000, (retryAfterSec ?? 600) * 1000);
             modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
+            modelDailyExhaustedInfo.set(model, {
+              info: { model, quotaLimit, retryAfterSec },
+              until,
+            });
           }
         }
         // Do not fail over on authentication/permission errors
@@ -333,6 +383,7 @@ async function createServer() {
     if (status === 429) {
       res.status(429).json({
         error: formatRateLimitMessage(rateLimitMessages.length ? rateLimitMessages : [message]),
+        exhaustedModels: getActiveExhaustedModels(),
       });
       return;
     }
