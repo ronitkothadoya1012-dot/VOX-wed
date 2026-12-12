@@ -1,0 +1,6 @@
+{
+  "name": "VOX — Studio Speech",
+  "description": "Studio-grade AI text-to-speech PWA powered by Gemini TTS with 30 expressive voices, 17 languages, custom speaking styles, and local audio history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
