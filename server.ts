@@ -85,6 +85,31 @@ function getErrorMessage(err: unknown): string {
   return 'Unknown speech synthesis error';
 }
 
+const modelCooldownUntil = new Map<string, number>();
+
+function formatRateLimitMessage(messages: string[]): string {
+  const combined = messages.join('\n');
+  const isAllDaily =
+    messages.length > 0 && messages.every((m) => /per day|PerDay/i.test(m));
+
+  const retryMatch = combined.match(/Please retry in ([^.\n]+)\./i);
+  const retryText = retryMatch ? retryMatch[1].replace(/\.\d+s$/, 's') : null;
+
+  if (isAllDaily) {
+    return `Daily Free Tier limit reached (10 requests/day per TTS model). Quota resets at midnight Pacific Time${retryText ? ` (in ~${retryText})` : ''}. Upgrade to a billing-enabled API key in Settings > Secrets for higher limits.`;
+  }
+
+  if (/per minute|PerMinute/i.test(combined)) {
+    return `Per-minute rate limit reached on Gemini TTS. Please wait ${retryText ?? 'about 60 seconds'} and try again.`;
+  }
+
+  if (/per day|PerDay/i.test(combined)) {
+    return `Free Tier quota reached on Gemini TTS${retryText ? ` (retry in ~${retryText})` : ''}. Please wait a minute and try again, or select a billing-enabled API key in Settings > Secrets.`;
+  }
+
+  return 'Rate limit reached on Gemini TTS. Please wait about 60 seconds and try again.';
+}
+
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -250,8 +275,17 @@ async function createServer() {
       }
     });
 
-    const modelsToTry = [primaryModel, fallbackModel];
+    // Prefer a model that is not currently cooled down from a daily quota 429
+    const now = Date.now();
+    const primaryCooledDown = (modelCooldownUntil.get(primaryModel) ?? 0) > now;
+    const fallbackCooledDown = (modelCooldownUntil.get(fallbackModel) ?? 0) > now;
+    const modelsToTry =
+      primaryCooledDown && !fallbackCooledDown
+        ? [fallbackModel, primaryModel]
+        : [primaryModel, fallbackModel];
+
     let lastError: unknown = null;
+    const rateLimitMessages: string[] = [];
 
     for (const model of modelsToTry) {
       if (clientDisconnected || res.writableEnded) return;
@@ -263,12 +297,20 @@ async function createServer() {
           languageCode,
           styleInstruction,
         });
+        modelCooldownUntil.delete(model);
         if (clientDisconnected || res.writableEnded) return;
         res.json(result);
         return;
       } catch (err) {
         lastError = err;
         const status = getHttpStatusFromError(err);
+        const msg = getErrorMessage(err);
+        if (status === 429) {
+          rateLimitMessages.push(msg);
+          if (/per day|PerDay/i.test(msg)) {
+            modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
+          }
+        }
         // Do not fail over on authentication/permission errors
         if (status === 401 || status === 403) {
           break;
@@ -290,7 +332,7 @@ async function createServer() {
 
     if (status === 429) {
       res.status(429).json({
-        error: 'Rate limit reached on Gemini TTS. Please wait a moment and try again.',
+        error: formatRateLimitMessage(rateLimitMessages.length ? rateLimitMessages : [message]),
       });
       return;
     }
