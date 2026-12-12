@@ -16,6 +16,7 @@ import {
 } from './data/studioCatalog';
 import {
   clearMemoryVoicePreviewCache,
+  fetchServerQuota,
   getOrSynthesizeVoicePreview,
   synthesizeScript,
   type QuotaChunkEvent,
@@ -24,8 +25,9 @@ import {
 import {
   applyQuotaExhaustion,
   applyQuotaSuccess,
+  autoReconcileQuota,
   loadDailyQuotaState,
-  saveDailyQuotaState,
+  setQuotaTier,
   type DailyQuotaState,
 } from './lib/quotaTracker';
 import {
@@ -35,6 +37,7 @@ import {
   deleteHistoryItem,
   getAllHistory,
   getCachedVoicePreviewCount,
+  getCachedVoicePreviewTimestamps,
   loadStudioDraft,
   loadStudioSettings,
   saveStudioDraft,
@@ -121,58 +124,48 @@ export default function App() {
           prev,
           event.modelUsed,
           event.textSynthesized ?? '',
-          event.exhaustedModels
+          event.exhaustedModels,
+          event.serverQuota
         );
       }
       if (event.exhaustedModels && event.exhaustedModels.length > 0) {
-        return applyQuotaExhaustion(prev, event.exhaustedModels);
+        return applyQuotaExhaustion(
+          prev,
+          event.exhaustedModels,
+          event.serverQuota
+        );
+      }
+      if (event.serverQuota) {
+        return autoReconcileQuota(prev, { serverQuota: event.serverQuota });
       }
       return prev;
     });
   }, []);
 
-  const handleUpdateQuota = useCallback((next: DailyQuotaState) => {
-    saveDailyQuotaState(next);
-    setDailyQuota(next);
+  const handleChangeQuotaTier = useCallback((tier: 'free' | 'paid') => {
+    setDailyQuota((prev) => setQuotaTier(prev, tier));
   }, []);
 
-  const handleResetTodayQuota = useCallback(() => {
-    setDailyQuota((prev) => {
-      const reset: DailyQuotaState = {
-        ...prev,
-        models: {
-          'gemini-3.8-flash-lite-tts': {
-            ...prev.models['gemini-3.8-flash-lite-tts'],
-            usedRequests: 0,
-            usedChars: 0,
-            usedWords: 0,
-            exhaustedToday: false,
-          },
-          'gemini-3.8-flash-tts': {
-            ...prev.models['gemini-3.8-flash-tts'],
-            usedRequests: 0,
-            usedChars: 0,
-            usedWords: 0,
-            exhaustedToday: false,
-          },
-        },
-      };
-      saveDailyQuotaState(reset);
-      return reset;
-    });
-  }, []);
-
-  // Load persisted history & voice cache count on mount
+  // Load persisted history, cached voice previews, and live server quota on mount
   useEffect(() => {
     let active = true;
     void (async () => {
-      const [items, count] = await Promise.all([
+      const [items, count, previewTimestamps, serverQuota] = await Promise.all([
         getAllHistory(),
         getCachedVoicePreviewCount(),
+        getCachedVoicePreviewTimestamps(),
+        fetchServerQuota(),
       ]);
       if (!active) return;
       setHistoryItems(items);
       setPreviewCacheCount(count);
+      setDailyQuota((prev) =>
+        autoReconcileQuota(prev, {
+          serverQuota,
+          historyItems: items,
+          previewTimestamps,
+        })
+      );
     })();
     return () => {
       active = false;
@@ -657,8 +650,7 @@ export default function App() {
             <DailyQuotaCard
               quota={dailyQuota}
               activeModelPreference={settings.modelPreference}
-              onUpdateQuota={handleUpdateQuota}
-              onResetToday={handleResetTodayQuota}
+              onChangeTier={handleChangeQuotaTier}
             />
           </div>
         </div>

@@ -1,15 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import {
-  ChevronRight,
-  ExternalLink,
-  Gauge,
-  Minus,
-  Plus,
-  RotateCcw,
-} from 'lucide-react';
+import { ChevronRight, ExternalLink, Gauge } from 'lucide-react';
 import {
   CHARS_PER_SPEECH_CHUNK,
   FREE_TIER_DAILY_LIMIT,
+  PAID_TIER_DAILY_LIMIT,
   WORDS_PER_SPEECH_CHUNK,
   computeModelRemaining,
   formatResetCountdown,
@@ -21,8 +15,7 @@ import { StudioSheet } from './StudioSheet';
 interface DailyQuotaCardProps {
   quota: DailyQuotaState;
   activeModelPreference: 'lite' | 'expressive';
-  onUpdateQuota: (next: DailyQuotaState) => void;
-  onResetToday: () => void;
+  onChangeTier: (tier: 'free' | 'paid') => void;
 }
 
 const MODEL_ORDER: TtsModelId[] = [
@@ -33,8 +26,7 @@ const MODEL_ORDER: TtsModelId[] = [
 export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
   quota,
   activeModelPreference,
-  onUpdateQuota,
-  onResetToday,
+  onChangeTier,
 }) => {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [resetInfo, setResetInfo] = useState(() => formatResetCountdown());
@@ -54,56 +46,6 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
     liteRem.remainingSpeeches + flashRem.remainingSpeeches;
   const totalRemainingWords = liteRem.remainingWords + flashRem.remainingWords;
   const totalRemainingChars = liteRem.remainingChars + flashRem.remainingChars;
-
-  const updateModelField = (
-    modelId: TtsModelId,
-    patch: Partial<{ dailyLimit: number; usedRequests: number; exhaustedToday: boolean }>
-  ) => {
-    const current = quota.models[modelId];
-    const nextLimit = Math.max(
-      1,
-      Math.min(100000, patch.dailyLimit ?? current.dailyLimit)
-    );
-    const nextUsed = Math.max(
-      0,
-      Math.min(nextLimit, patch.usedRequests ?? current.usedRequests)
-    );
-    const nextExhausted =
-      patch.exhaustedToday !== undefined
-        ? patch.exhaustedToday
-        : nextUsed >= nextLimit;
-
-    onUpdateQuota({
-      ...quota,
-      models: {
-        ...quota.models,
-        [modelId]: {
-          ...current,
-          dailyLimit: nextLimit,
-          usedRequests: nextUsed,
-          exhaustedToday: nextExhausted,
-        },
-      },
-    });
-  };
-
-  const applyTierPreset = (limitPerModel: number) => {
-    onUpdateQuota({
-      ...quota,
-      models: {
-        'gemini-3.8-flash-lite-tts': {
-          ...lite,
-          dailyLimit: limitPerModel,
-          exhaustedToday: lite.usedRequests >= limitPerModel,
-        },
-        'gemini-3.8-flash-tts': {
-          ...flash,
-          dailyLimit: limitPerModel,
-          exhaustedToday: flash.usedRequests >= limitPerModel,
-        },
-      },
-    });
-  };
 
   return (
     <>
@@ -160,7 +102,8 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
             const isPreferred =
               (id === 'gemini-3.8-flash-lite-tts' && activeModelPreference === 'lite') ||
               (id === 'gemini-3.8-flash-tts' && activeModelPreference === 'expressive');
-            const isLow = rem.remainingSpeeches <= Math.max(2, Math.floor(rec.dailyLimit * 0.2));
+            const isLow =
+              rem.remainingSpeeches <= Math.max(2, Math.floor(rec.dailyLimit * 0.2));
             const remainingPct =
               rec.dailyLimit > 0
                 ? Math.round((rem.remainingSpeeches / rec.dailyLimit) * 100)
@@ -182,11 +125,9 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
 
                   <span
                     className={`font-mono tabular-nums font-medium whitespace-nowrap ${
-                      rem.remainingSpeeches === 0
+                      rem.remainingSpeeches === 0 || isLow
                         ? 'text-studio-warm'
-                        : isLow
-                          ? 'text-studio-warm'
-                          : 'text-studio-text'
+                        : 'text-studio-text'
                     }`}
                   >
                     {rem.remainingSpeeches.toLocaleString()} / {rec.dailyLimit.toLocaleString()} left
@@ -222,21 +163,21 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
 
         {/* Reset Countdown Footer */}
         <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-studio-muted border-t border-studio-border/60">
-          <span>Resets in {resetInfo.countdown}</span>
-          <span>12:00 AM PT ({resetInfo.localResetTime} local)</span>
+          <span>Auto-tracked · Resets in {resetInfo.countdown}</span>
+          <span>12:00 AM PT ({resetInfo.localResetTime})</span>
         </div>
       </section>
 
-      {/* Detailed Daily Quota & Calibration Sheet */}
+      {/* Automatic Daily Quota Details Sheet */}
       <StudioSheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
         title="Daily Quota & Usage"
-        subtitle={`Pacific Day ${quota.pacificDate} · Resets in ${resetInfo.countdown}`}
+        subtitle={`Automatic tracking · Resets in ${resetInfo.countdown} (${resetInfo.localResetTime} local)`}
         maxWidthClass="md:max-w-lg"
       >
         <div className="p-5 space-y-5 pb-safe">
-          {/* Combined Totals */}
+          {/* Combined Remaining Totals */}
           <div className="grid grid-cols-3 gap-2.5">
             <div className="p-3 rounded-xl bg-studio-surface border border-studio-border">
               <p className="text-[11px] text-studio-muted">Speeches left</p>
@@ -258,7 +199,7 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
             </div>
           </div>
 
-          {/* Per-Model Detailed Cards & Calibration */}
+          {/* Per-Model Automatic Live Breakdown */}
           <div className="space-y-3">
             {MODEL_ORDER.map((id) => {
               const rec = quota.models[id];
@@ -289,7 +230,7 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
                           : 'text-studio-accent'
                       }`}
                     >
-                      {rem.remainingSpeeches.toLocaleString()} left
+                      {rem.remainingSpeeches.toLocaleString()} / {rec.dailyLimit.toLocaleString()} left
                     </span>
                   </div>
 
@@ -304,83 +245,22 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-studio-muted font-mono tabular-nums">
-                    <span>
-                      Left: ~{rem.remainingWords.toLocaleString()} words ·{' '}
-                      {rem.remainingChars.toLocaleString()} chars
-                    </span>
-                    <span>
-                      Used: {rec.usedWords.toLocaleString()}w · {rec.usedChars.toLocaleString()}c
-                    </span>
-                  </div>
-
-                  {/* Calibration Controls (Used Today & Daily Limit) */}
-                  <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-studio-border/80">
-                    <div className="space-y-1">
-                      <span className="text-[11px] text-studio-muted block">
+                  <div className="grid grid-cols-2 gap-2 pt-1 text-xs font-mono tabular-nums">
+                    <div>
+                      <span className="text-[11px] text-studio-muted font-sans block">
+                        Remaining capacity
+                      </span>
+                      <span className="text-studio-text">
+                        ~{rem.remainingWords.toLocaleString()}w · {rem.remainingChars.toLocaleString()}c
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[11px] text-studio-muted font-sans block">
                         Used today
                       </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label={`Decrease ${rec.shortName} used count`}
-                          onClick={() =>
-                            updateModelField(id, {
-                              usedRequests: Math.max(0, rec.usedRequests - 1),
-                              exhaustedToday: false,
-                            })
-                          }
-                          className="w-9 h-9 rounded-lg bg-studio-card border border-studio-border flex items-center justify-center text-studio-text hover:border-studio-accent"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          max={rec.dailyLimit}
-                          value={rec.usedRequests}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value) || 0);
-                            updateModelField(id, {
-                              usedRequests: val,
-                              exhaustedToday: val >= rec.dailyLimit,
-                            });
-                          }}
-                          aria-label={`${rec.shortName} requests used today`}
-                          className="w-full h-9 rounded-lg bg-studio-card border border-studio-border text-center font-mono text-xs tabular-nums text-studio-text focus:outline-none focus:border-studio-accent"
-                        />
-                        <button
-                          type="button"
-                          aria-label={`Increase ${rec.shortName} used count`}
-                          onClick={() =>
-                            updateModelField(id, {
-                              usedRequests: Math.min(rec.dailyLimit, rec.usedRequests + 1),
-                            })
-                          }
-                          className="w-9 h-9 rounded-lg bg-studio-card border border-studio-border flex items-center justify-center text-studio-text hover:border-studio-accent"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <span className="text-[11px] text-studio-muted block">
-                        Daily limit (RPD)
+                      <span className="text-studio-text">
+                        {rec.usedRequests.toLocaleString()} req · {rec.usedWords.toLocaleString()}w
                       </span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={100000}
-                        value={rec.dailyLimit}
-                        onChange={(e) =>
-                          updateModelField(id, {
-                            dailyLimit: Math.max(1, Number(e.target.value) || 1),
-                          })
-                        }
-                        aria-label={`${rec.shortName} daily request limit`}
-                        className="w-full h-9 px-3 rounded-lg bg-studio-card border border-studio-border font-mono text-xs tabular-nums text-studio-text focus:outline-none focus:border-studio-accent"
-                      />
                     </div>
                   </div>
                 </div>
@@ -388,66 +268,61 @@ export const DailyQuotaCard: React.FC<DailyQuotaCardProps> = ({
             })}
           </div>
 
-          {/* Tier Presets & Reset */}
-          <div className="space-y-2.5">
+          {/* API Key Tier Switch (Free vs Paid) */}
+          <div className="space-y-2">
             <h3 className="font-display text-xs font-semibold text-studio-muted">
-              Quick Tier Presets
+              API Key Plan Tier
             </h3>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => applyTierPreset(FREE_TIER_DAILY_LIMIT)}
+                aria-pressed={quota.tier === 'free'}
+                onClick={() => onChangeTier('free')}
                 className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-medium transition-colors ${
-                  lite.dailyLimit === FREE_TIER_DAILY_LIMIT &&
-                  flash.dailyLimit === FREE_TIER_DAILY_LIMIT
+                  quota.tier === 'free'
                     ? 'bg-studio-accent-soft border-studio-accent text-studio-accent font-semibold'
                     : 'bg-studio-surface border-studio-border text-studio-text hover:bg-studio-surface-hover'
                 }`}
               >
-                Free Tier (10 / model)
+                Free Tier ({FREE_TIER_DAILY_LIMIT} / model)
               </button>
               <button
                 type="button"
-                onClick={() => applyTierPreset(1000)}
+                aria-pressed={quota.tier === 'paid'}
+                onClick={() => onChangeTier('paid')}
                 className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-medium transition-colors ${
-                  lite.dailyLimit === 1000 && flash.dailyLimit === 1000
+                  quota.tier === 'paid'
                     ? 'bg-studio-accent-soft border-studio-accent text-studio-accent font-semibold'
                     : 'bg-studio-surface border-studio-border text-studio-text hover:bg-studio-surface-hover'
                 }`}
               >
-                Paid Tier (1,000 / model)
+                Paid Tier ({PAID_TIER_DAILY_LIMIT.toLocaleString()} / model)
               </button>
             </div>
           </div>
 
-          {/* Actions & Honest Methodology Note */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-studio-border">
-            <button
-              type="button"
-              onClick={onResetToday}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-studio-surface border border-studio-border text-xs font-medium text-studio-muted hover:text-studio-text flex items-center gap-1.5 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset local counters
-            </button>
-
+          {/* Live AI Studio Rate-Limit Dashboard Link & Note */}
+          <div className="space-y-3 pt-2 border-t border-studio-border">
             <a
               href="https://ai.dev/rate-limit"
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-studio-accent-soft text-studio-accent hover:bg-studio-accent hover:text-studio-on-accent text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-studio-accent-soft text-studio-accent hover:bg-studio-accent hover:text-studio-on-accent text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
             >
-              <span>Check live AI Studio limits</span>
+              <span>View Official Quota in Google AI Studio</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
-          </div>
 
-          <p className="text-[11px] text-studio-muted leading-relaxed">
-            Estimates assume up to {CHARS_PER_SPEECH_CHUNK.toLocaleString()} characters
-            (~{WORDS_PER_SPEECH_CHUNK} words) per speech request. Counts reset
-            automatically at midnight Pacific Time ({resetInfo.localResetTime} local) and
-            auto-sync whenever Gemini reports a daily limit on a model.
-          </p>
+            <p className="text-[11px] text-studio-muted leading-relaxed">
+              VOX automatically tracks every synthesis request, voice preview, failover, and
+              Gemini daily limit response across sessions and resets at midnight Pacific Time
+              ({resetInfo.localResetTime} local). Capacity estimates use{' '}
+              {CHARS_PER_SPEECH_CHUNK.toLocaleString()} characters (~{WORDS_PER_SPEECH_CHUNK}{' '}
+              words) per speech chunk. Because Google&apos;s Gemini API does not expose a live
+              remaining-quota endpoint, usage made outside VOX with the same key appears only in
+              Google AI Studio until a daily limit is reached.
+            </p>
+          </div>
         </div>
       </StudioSheet>
     </>

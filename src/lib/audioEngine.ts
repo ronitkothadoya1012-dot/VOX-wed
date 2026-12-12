@@ -4,6 +4,7 @@ import {
   saveCachedVoicePreview,
   type ModelPreference,
 } from './storage';
+import type { ServerQuotaSnapshot } from './quotaTracker';
 
 export const CHUNK_THRESHOLD = 1200;
 export const MAX_SCRIPT_LENGTH = 25000;
@@ -314,6 +315,7 @@ interface TtsApiResponse {
     quotaLimit: number | null;
     retryAfterSec: number | null;
   }>;
+  serverQuota?: ServerQuotaSnapshot;
   error?: string;
 }
 
@@ -326,6 +328,17 @@ export interface QuotaChunkEvent {
     quotaLimit: number | null;
     retryAfterSec: number | null;
   }>;
+  serverQuota?: ServerQuotaSnapshot;
+}
+
+export async function fetchServerQuota(): Promise<ServerQuotaSnapshot | null> {
+  try {
+    const res = await fetch('/api/quota', { cache: 'no-store' });
+    if (!res.ok) return null;
+    return (await res.json()) as ServerQuotaSnapshot;
+  } catch {
+    return null;
+  }
 }
 
 async function requestTtsChunk(params: {
@@ -391,10 +404,14 @@ async function requestTtsChunk(params: {
   }
 
   if (!res.ok || !payload.audioBase64) {
-    if (payload.exhaustedModels && payload.exhaustedModels.length > 0) {
+    if (
+      (payload.exhaustedModels && payload.exhaustedModels.length > 0) ||
+      payload.serverQuota
+    ) {
       params.onQuotaEvent?.({
         type: 'exhausted',
         exhaustedModels: payload.exhaustedModels,
+        serverQuota: payload.serverQuota,
       });
     }
     throw new Error(
@@ -408,6 +425,7 @@ async function requestTtsChunk(params: {
     modelUsed,
     textSynthesized: params.transcriptText,
     exhaustedModels: payload.exhaustedModels,
+    serverQuota: payload.serverQuota,
   });
 
   const bytes = base64ToUint8Array(payload.audioBase64);

@@ -1,5 +1,7 @@
 import 'dotenv/config';
+import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -91,8 +93,157 @@ interface ExhaustedModelInfo {
   retryAfterSec: number | null;
 }
 
+type ServerModelId = 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
+
+interface ServerModelLedger {
+  usedRequests: number;
+  usedChars: number;
+  usedWords: number;
+  exhaustedToday: boolean;
+  detectedLimit: number | null;
+}
+
+interface ServerQuotaLedger {
+  pacificDate: string;
+  models: Record<ServerModelId, ServerModelLedger>;
+}
+
+const QUOTA_LEDGER_PATH = path.join(os.tmpdir(), 'vox-studio-quota-ledger.json');
 const modelCooldownUntil = new Map<string, number>();
 const modelDailyExhaustedInfo = new Map<string, { info: ExhaustedModelInfo; until: number }>();
+
+function getPacificDateKey(date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function createEmptyLedger(pacificDate: string): ServerQuotaLedger {
+  return {
+    pacificDate,
+    models: {
+      'gemini-3.8-flash-lite-tts': {
+        usedRequests: 0,
+        usedChars: 0,
+        usedWords: 0,
+        exhaustedToday: false,
+        detectedLimit: null,
+      },
+      'gemini-3.8-flash-tts': {
+        usedRequests: 0,
+        usedChars: 0,
+        usedWords: 0,
+        exhaustedToday: false,
+        detectedLimit: null,
+      },
+    },
+  };
+}
+
+function loadQuotaLedger(): ServerQuotaLedger {
+  const todayPT = getPacificDateKey();
+  try {
+    if (fs.existsSync(QUOTA_LEDGER_PATH)) {
+      const raw = fs.readFileSync(QUOTA_LEDGER_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<ServerQuotaLedger>;
+      if (parsed.pacificDate === todayPT && parsed.models) {
+        const base = createEmptyLedger(todayPT);
+        for (const id of [
+          'gemini-3.8-flash-lite-tts',
+          'gemini-3.8-flash-tts',
+        ] as ServerModelId[]) {
+          if (parsed.models[id]) {
+            base.models[id] = {
+              usedRequests: Math.max(0, Number(parsed.models[id].usedRequests) || 0),
+              usedChars: Math.max(0, Number(parsed.models[id].usedChars) || 0),
+              usedWords: Math.max(0, Number(parsed.models[id].usedWords) || 0),
+              exhaustedToday: Boolean(parsed.models[id].exhaustedToday),
+              detectedLimit:
+                typeof parsed.models[id].detectedLimit === 'number'
+                  ? parsed.models[id].detectedLimit
+                  : null,
+            };
+          }
+        }
+        return base;
+      }
+    }
+  } catch {
+    // Fall back to fresh ledger
+  }
+  return createEmptyLedger(todayPT);
+}
+
+let quotaLedger: ServerQuotaLedger = loadQuotaLedger();
+
+function ensureTodayLedger(): ServerQuotaLedger {
+  const todayPT = getPacificDateKey();
+  if (quotaLedger.pacificDate !== todayPT) {
+    quotaLedger = createEmptyLedger(todayPT);
+    modelCooldownUntil.clear();
+    modelDailyExhaustedInfo.clear();
+    persistQuotaLedger();
+  }
+  return quotaLedger;
+}
+
+function persistQuotaLedger(): void {
+  try {
+    fs.writeFileSync(QUOTA_LEDGER_PATH, JSON.stringify(quotaLedger), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+function countWordsServer(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  const cjk = trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g);
+  const cjkWords = cjk ? Math.ceil(cjk.length / 2) : 0;
+  const nonCjk = trimmed.replace(
+    /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g,
+    ' '
+  );
+  const spaceWords = nonCjk.trim().split(/\s+/).filter(Boolean).length;
+  return cjkWords + spaceWords;
+}
+
+function recordLedgerSuccess(model: string, text: string): ServerQuotaLedger {
+  const ledger = ensureTodayLedger();
+  if (model === 'gemini-3.8-flash-lite-tts' || model === 'gemini-3.8-flash-tts') {
+    const rec = ledger.models[model];
+    rec.usedRequests += 1;
+    rec.usedChars += text.length;
+    rec.usedWords += countWordsServer(text);
+    rec.exhaustedToday = false;
+    persistQuotaLedger();
+  }
+  return ledger;
+}
+
+function recordLedgerDailyExhausted(
+  model: string,
+  quotaLimit: number | null
+): ServerQuotaLedger {
+  const ledger = ensureTodayLedger();
+  if (model === 'gemini-3.8-flash-lite-tts' || model === 'gemini-3.8-flash-tts') {
+    const rec = ledger.models[model];
+    if (quotaLimit && quotaLimit > 0) {
+      rec.detectedLimit = quotaLimit;
+      rec.usedRequests = Math.max(rec.usedRequests, quotaLimit);
+    }
+    rec.exhaustedToday = true;
+    persistQuotaLedger();
+  }
+  return ledger;
+}
 
 function parseRetrySeconds(msg: string): number | null {
   const secMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
@@ -248,6 +399,11 @@ async function createServer() {
     res.json({ ok: true, service: 'vox-studio-speech' });
   });
 
+  app.get('/api/quota', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(ensureTodayLedger());
+  });
+
   app.post('/api/tts', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
 
@@ -338,10 +494,12 @@ async function createServer() {
         });
         modelCooldownUntil.delete(model);
         modelDailyExhaustedInfo.delete(model);
+        const serverQuota = recordLedgerSuccess(model, rawText);
         if (clientDisconnected || res.writableEnded) return;
         res.json({
           ...result,
           exhaustedModels: getActiveExhaustedModels(),
+          serverQuota,
         });
         return;
       } catch (err) {
@@ -359,6 +517,7 @@ async function createServer() {
               info: { model, quotaLimit, retryAfterSec },
               until,
             });
+            recordLedgerDailyExhausted(model, quotaLimit);
           }
         }
         // Do not fail over on authentication/permission errors
@@ -384,6 +543,7 @@ async function createServer() {
       res.status(429).json({
         error: formatRateLimitMessage(rateLimitMessages.length ? rateLimitMessages : [message]),
         exhaustedModels: getActiveExhaustedModels(),
+        serverQuota: ensureTodayLedger(),
       });
       return;
     }

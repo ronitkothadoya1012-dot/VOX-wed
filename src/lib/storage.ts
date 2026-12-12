@@ -255,6 +255,23 @@ export async function getCachedVoicePreviewCount(): Promise<number> {
   }
 }
 
+export async function getCachedVoicePreviewTimestamps(): Promise<number[]> {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_PREVIEWS, 'readonly');
+      const req = tx.objectStore(STORE_PREVIEWS).getAll();
+      req.onsuccess = () => {
+        const records = (req.result as Array<{ updatedAt?: number }>) ?? [];
+        resolve(records.map((r) => r.updatedAt ?? 0).filter((t) => t > 0));
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function clearVoicePreviewCache(): Promise<void> {
   try {
     const db = await openDB();
