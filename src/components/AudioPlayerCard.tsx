@@ -46,6 +46,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   const [playbackRate, setPlaybackRate] = useState<number>(defaultSpeed);
   const [shareNote, setShareNote] = useState<string | null>(null);
   const isScrubbingRef = useRef(false);
+  const lastAutoPlayedTriggerRef = useRef(0);
 
   useEffect(() => {
     setPlaybackRate(defaultSpeed);
@@ -74,12 +75,19 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
     };
   }, [track]);
 
-  // Auto-play newly generated track when requested
+  // Auto-play only when a new autoPlayTrigger increment occurs
   useEffect(() => {
-    if (!objectUrl || autoPlayTrigger === 0) return;
+    if (
+      !objectUrl ||
+      autoPlayTrigger === 0 ||
+      autoPlayTrigger === lastAutoPlayedTriggerRef.current
+    ) {
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
 
+    lastAutoPlayedTriggerRef.current = autoPlayTrigger;
     audio.playbackRate = playbackRate;
     onStopPreview?.();
     const playPromise = audio.play();
@@ -157,7 +165,9 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    if (!objectUrl) URL.revokeObjectURL(url);
+    if (!objectUrl) {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    }
   };
 
   const handleShare = async () => {

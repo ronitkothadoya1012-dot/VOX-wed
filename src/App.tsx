@@ -26,6 +26,7 @@ import {
   applyQuotaExhaustion,
   applyQuotaSuccess,
   autoReconcileQuota,
+  getPacificDateKey,
   loadDailyQuotaState,
   setQuotaTier,
   type DailyQuotaState,
@@ -167,8 +168,39 @@ export default function App() {
         })
       );
     })();
+
+    // Auto-refresh quota when tab regains focus or rolls past midnight Pacific Time
+    const syncLiveQuota = () => {
+      void fetchServerQuota().then((serverQuota) => {
+        if (!active) return;
+        setDailyQuota((prev) =>
+          autoReconcileQuota(prev, { serverQuota })
+        );
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncLiveQuota();
+      }
+    };
+
+    const rolloverInterval = window.setInterval(() => {
+      setDailyQuota((prev) => {
+        if (prev.pacificDate !== getPacificDateKey()) {
+          syncLiveQuota();
+          return autoReconcileQuota(prev, {});
+        }
+        return prev;
+      });
+    }, 60_000);
+
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       active = false;
+      window.clearInterval(rolloverInterval);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -431,6 +463,7 @@ export default function App() {
     if (!item.customStyle) {
       setStylePreset(item.styleLabel);
     }
+    setSynthError(null);
   };
 
   const handleDeleteHistoryItem = async (id: string) => {

@@ -111,9 +111,13 @@ export function saveStudioDraft(draft: StudioDraft): void {
   }
 }
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
       reject(new Error('IndexedDB is unavailable'));
       return;
     }
@@ -128,9 +132,23 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_PREVIEWS, { keyPath: 'voiceName' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error ?? new Error('Failed to open IndexedDB'));
+    };
   });
+  return dbPromise;
 }
 
 export async function getAllHistory(): Promise<HistoryItem[]> {

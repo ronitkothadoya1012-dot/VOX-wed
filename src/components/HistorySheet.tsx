@@ -56,7 +56,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   return (
