@@ -5,7 +5,7 @@ import os from 'os';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,6 +60,25 @@ const ttsAi = new GoogleGenAI({
     },
   },
 });
+
+// Standard client for Gemini 4 Hydrogen script writing, polishing, and translation (separate from TTS quota)
+const textAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+interface ScriptAssistRequestBody {
+  mode?: 'write' | 'polish' | 'translate';
+  topic?: string;
+  script?: string;
+  tone?: string;
+  duration?: '20s' | '45s' | '90s';
+  targetLanguageLabel?: string;
+}
 
 interface TTSRequestBody {
   text?: string;
@@ -402,6 +421,144 @@ async function createServer() {
   app.get('/api/quota', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(ensureTodayLedger());
+  });
+
+  app.post('/api/script-assist', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: 'Gemini API key is not configured on the server. Please check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as ScriptAssistRequestBody;
+    const mode =
+      body.mode === 'polish' || body.mode === 'translate' ? body.mode : 'write';
+    const topic = typeof body.topic === 'string' ? body.topic.trim().slice(0, 600) : '';
+    const script = typeof body.script === 'string' ? body.script.trim().slice(0, 12000) : '';
+    const tone =
+      typeof body.tone === 'string' && body.tone.trim().length > 0
+        ? body.tone.trim().slice(0, 120)
+        : 'Natural and engaging';
+    const duration =
+      body.duration === '45s' || body.duration === '90s' ? body.duration : '20s';
+    const targetLanguageLabel =
+      typeof body.targetLanguageLabel === 'string' &&
+      body.targetLanguageLabel.trim().length > 0
+        ? body.targetLanguageLabel.trim().slice(0, 80)
+        : 'English (US)';
+
+    if (mode === 'write' && !topic) {
+      res.status(400).json({ error: 'Enter a topic or idea to write a script.' });
+      return;
+    }
+
+    if ((mode === 'polish' || mode === 'translate') && !script) {
+      res.status(400).json({ error: 'Add a script in the editor first.' });
+      return;
+    }
+
+    const wordTarget =
+      duration === '90s' ? '200 to 230 words' : duration === '45s' ? '100 to 120 words' : '45 to 55 words';
+
+    const systemInstruction =
+      'You are a professional voiceover scriptwriter for a text-to-speech studio. ' +
+      'Return ONLY the clean spoken script text ready to be read aloud verbatim. ' +
+      'Do NOT include titles, headings, markdown, bold/asterisks, bullet points, quotes around the whole script, or stage directions like [pause] or (smiles). ' +
+      'Use natural punctuation and sentence rhythm so it sounds effortless when spoken.';
+
+    let prompt = '';
+    if (mode === 'write') {
+      prompt =
+        `Write a spoken voiceover script about: "${topic}".\n` +
+        `Target spoken length: about ${duration} (${wordTarget}).\n` +
+        `Tone/style: ${tone}.\n` +
+        `Language: ${targetLanguageLabel}.\n` +
+        'Output only the spoken text.';
+    } else if (mode === 'polish') {
+      prompt =
+        `Rewrite and polish the following script for smooth, natural text-to-speech delivery.\n` +
+        `Target style/goal: ${tone}.\n` +
+        'Keep the original language and core meaning. Output only the polished spoken text.\n\n' +
+        `Script:\n${script}`;
+    } else {
+      prompt =
+        `Translate the following spoken script into ${targetLanguageLabel}.\n` +
+        'Make it sound natural, fluent, and ready to be read aloud by a voice actor. ' +
+        'Output only the translated spoken text.\n\n' +
+        `Script:\n${script}`;
+    }
+
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
+    const scriptModels: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+    ];
+
+    let lastError: unknown = null;
+
+    for (const candidate of scriptModels) {
+      if (clientDisconnected || res.writableEnded) return;
+      try {
+        const response = await textAi.models.generateContent({
+          model: candidate.model,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+          },
+        });
+
+        const generatedText = (response.text ?? '')
+          .replace(/^```[\w-]*\n?/g, '')
+          .replace(/\n?```$/g, '')
+          .replace(/\*\*/g, '')
+          .trim();
+
+        if (!generatedText) {
+          lastError = new Error('No script text was returned. Please try again.');
+          continue;
+        }
+
+        if (clientDisconnected || res.writableEnded) return;
+        res.json({ text: generatedText, modelUsed: candidate.model });
+        return;
+      } catch (err) {
+        lastError = err;
+        const status = getHttpStatusFromError(err);
+        if (status === 401 || status === 403) {
+          break;
+        }
+      }
+    }
+
+    if (clientDisconnected || res.writableEnded) return;
+
+    const status = getHttpStatusFromError(lastError);
+    const message = getErrorMessage(lastError);
+    if (status === 401 || status === 403) {
+      res.status(status).json({
+        error: 'Gemini API authentication failed. Please check your API key in Settings > Secrets.',
+      });
+      return;
+    }
+    if (status === 429) {
+      res.status(429).json({
+        error: 'AI script assistant rate limit reached. Please wait a moment and try again.',
+      });
+      return;
+    }
+    res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: message || 'Unable to generate script right now. Please try again.',
+    });
   });
 
   app.post('/api/tts', async (req, res) => {

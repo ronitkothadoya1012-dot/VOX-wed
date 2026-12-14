@@ -15,6 +15,16 @@ export interface StudioDraft {
   customStyle: string;
 }
 
+export interface StudioPreset {
+  id: string;
+  name: string;
+  voiceName: string;
+  languageCode: string | null;
+  stylePreset: string;
+  customStyle: string;
+  createdAt: number;
+}
+
 export interface HistoryItem {
   id: string;
   createdAt: number;
@@ -40,6 +50,37 @@ const MAX_HISTORY_ITEMS = 40;
 const THEME_KEY = 'vox_theme';
 const SETTINGS_KEY = 'vox_settings';
 const DRAFT_KEY = 'vox_draft';
+const PRESETS_KEY = 'vox_studio_presets_v1';
+
+export const DEFAULT_STUDIO_PRESETS: StudioPreset[] = [
+  {
+    id: 'preset-school-presentation',
+    name: 'Presentation',
+    voiceName: 'Kore',
+    languageCode: 'en-US',
+    stylePreset: 'Natural and conversational',
+    customStyle: 'clear, confident, engaging presenter',
+    createdAt: 1,
+  },
+  {
+    id: 'preset-news-anchor',
+    name: 'News Desk',
+    voiceName: 'Charon',
+    languageCode: 'en-US',
+    stylePreset: 'News presenter',
+    customStyle: '',
+    createdAt: 2,
+  },
+  {
+    id: 'preset-hindi-story',
+    name: 'Hindi Story',
+    voiceName: 'Aoede',
+    languageCode: 'hi-IN',
+    stylePreset: 'Storytelling',
+    customStyle: 'warm, expressive narration',
+    createdAt: 3,
+  },
+];
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   modelPreference: 'lite',
@@ -108,6 +149,41 @@ export function saveStudioDraft(draft: StudioDraft): void {
     localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+export function loadStudioPresets(): StudioPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return DEFAULT_STUDIO_PRESETS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_STUDIO_PRESETS;
+    return parsed
+      .filter(
+        (p): p is StudioPreset =>
+          Boolean(
+            p &&
+              typeof p.id === 'string' &&
+              typeof p.name === 'string' &&
+              typeof p.voiceName === 'string' &&
+              typeof p.stylePreset === 'string'
+          )
+      )
+      .map((p) =>
+        p.stylePreset === 'Natural'
+          ? { ...p, stylePreset: 'Natural and conversational' }
+          : p
+      );
+  } catch {
+    return DEFAULT_STUDIO_PRESETS;
+  }
+}
+
+export function saveStudioPresets(presets: StudioPreset[]): void {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage errors
   }
 }
 

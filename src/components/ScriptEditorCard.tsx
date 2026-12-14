@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ClipboardPaste, RotateCcw, Trash2 } from 'lucide-react';
+import { ClipboardPaste, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import {
   CHUNK_THRESHOLD,
   MAX_SCRIPT_LENGTH,
@@ -13,6 +13,7 @@ interface ScriptEditorCardProps {
   value: string;
   onChange: (value: string) => void;
   onSelectSampleLanguage?: (languageCode: string | null) => void;
+  onOpenAiAssist?: () => void;
   disabled?: boolean;
 }
 
@@ -20,6 +21,7 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
   value,
   onChange,
   onSelectSampleLanguage,
+  onOpenAiAssist,
   disabled = false,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -101,25 +103,41 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {onOpenAiAssist && (
+            <button
+              type="button"
+              onClick={onOpenAiAssist}
+              disabled={disabled}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-studio-accent-soft text-studio-accent hover:bg-studio-accent hover:text-studio-on-accent text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Write</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => void handlePaste()}
             disabled={disabled}
-            className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium text-studio-muted hover:text-studio-text hover:bg-studio-surface flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
+            aria-label="Paste from clipboard"
+            title="Paste"
+            className="min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium text-studio-muted hover:text-studio-text hover:bg-studio-surface flex items-center gap-1.5 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
           >
             <ClipboardPaste className="w-3.5 h-3.5" />
-            Paste
+            <span className="hidden sm:inline">Paste</span>
           </button>
 
           <button
             type="button"
             onClick={handleClear}
             disabled={disabled || charCount === 0}
-            className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium text-studio-muted hover:text-studio-warm hover:bg-studio-surface flex items-center gap-1.5 transition-colors disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-studio-muted whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
+            aria-label="Clear script"
+            title="Clear"
+            className="min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium text-studio-muted hover:text-studio-warm hover:bg-studio-surface flex items-center gap-1.5 transition-colors disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-studio-muted whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Clear
+            <span className="hidden sm:inline">Clear</span>
           </button>
         </div>
       </div>

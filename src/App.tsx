@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SPEAKING_STYLE,
+  SPEAKING_STYLE_PRESETS,
   getLanguageByCode,
   type StudioVoice,
 } from './data/studioCatalog';
@@ -32,6 +33,7 @@ import {
   type DailyQuotaState,
 } from './lib/quotaTracker';
 import {
+  DEFAULT_STUDIO_PRESETS,
   addHistoryItem,
   clearAllHistory,
   clearVoicePreviewCache,
@@ -40,10 +42,13 @@ import {
   getCachedVoicePreviewCount,
   getCachedVoicePreviewTimestamps,
   loadStudioDraft,
+  loadStudioPresets,
   loadStudioSettings,
   saveStudioDraft,
+  saveStudioPresets,
   saveStudioSettings,
   type HistoryItem,
+  type StudioPreset,
   type StudioSettings,
 } from './lib/storage';
 import { useStudioTheme } from './hooks/useStudioTheme';
@@ -51,6 +56,8 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { VoxLogo } from './components/VoxLogo';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ScriptEditorCard } from './components/ScriptEditorCard';
+import { ScriptAssistSheet } from './components/ScriptAssistSheet';
+import { PresetsCard } from './components/PresetsCard';
 import { VoiceSelectionCard } from './components/VoiceSelectionCard';
 import { VoiceBrowserSheet } from './components/VoiceBrowserSheet';
 import { LanguageStyleControls } from './components/LanguageStyleControls';
@@ -83,12 +90,16 @@ export default function App() {
     initialDraft.current.customStyle ?? ''
   );
 
-  // Studio settings
+  // Studio settings & custom presets
   const [settings, setSettings] = useState<StudioSettings>(() =>
     loadStudioSettings()
   );
+  const [presets, setPresets] = useState<StudioPreset[]>(() =>
+    loadStudioPresets()
+  );
 
   // Sheets / modals
+  const [scriptAssistOpen, setScriptAssistOpen] = useState(false);
   const [voiceBrowserOpen, setVoiceBrowserOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -460,9 +471,12 @@ export default function App() {
     setVoiceName(item.voiceName);
     setLanguageCode(item.languageCode);
     setCustomStyle(item.customStyle);
-    if (!item.customStyle) {
-      setStylePreset(item.styleLabel);
-    }
+    const isKnownPreset = (SPEAKING_STYLE_PRESETS as readonly string[]).includes(
+      item.styleLabel
+    );
+    setStylePreset(
+      !item.customStyle && isKnownPreset ? item.styleLabel : DEFAULT_SPEAKING_STYLE
+    );
     setSynthError(null);
   };
 
@@ -485,6 +499,67 @@ export default function App() {
     await clearVoicePreviewCache();
     setPreviewCacheCount(0);
   };
+
+  const handleApplyPreset = useCallback((preset: StudioPreset) => {
+    setVoiceName(preset.voiceName);
+    setLanguageCode(preset.languageCode);
+    setStylePreset(preset.stylePreset);
+    setCustomStyle(preset.customStyle);
+    setSynthError(null);
+  }, []);
+
+  const handleSavePreset = useCallback(
+    (name: string) => {
+      const id =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `preset-${Date.now()}`;
+      const newPreset: StudioPreset = {
+        id,
+        name,
+        voiceName,
+        languageCode,
+        stylePreset,
+        customStyle: customStyle.trim(),
+        createdAt: Date.now(),
+      };
+      setPresets((prev) => {
+        const next = [newPreset, ...prev.filter((p) => p.name.toLowerCase() !== name.toLowerCase())];
+        saveStudioPresets(next);
+        return next;
+      });
+    },
+    [voiceName, languageCode, stylePreset, customStyle]
+  );
+
+  const handleDeletePreset = useCallback((id: string) => {
+    setPresets((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      saveStudioPresets(next);
+      return next;
+    });
+  }, []);
+
+  const handleRestoreDefaultPresets = useCallback(() => {
+    setPresets((prev) => {
+      const existingIds = new Set(prev.map((p) => p.id));
+      const missing = DEFAULT_STUDIO_PRESETS.filter((d) => !existingIds.has(d.id));
+      const next = [...prev, ...missing];
+      saveStudioPresets(next);
+      return next;
+    });
+  }, []);
+
+  const handleApplyAssistedScript = useCallback(
+    (nextScript: string, nextLangCode?: string | null) => {
+      setScript(nextScript);
+      if (nextLangCode !== undefined) {
+        setLanguageCode(nextLangCode);
+      }
+      setSynthError(null);
+    },
+    []
+  );
 
   const progressPct =
     progress && progress.totalChunks > 0
@@ -555,12 +630,26 @@ export default function App() {
                 if (synthError) setSynthError(null);
               }}
               onSelectSampleLanguage={(code) => setLanguageCode(code)}
+              onOpenAiAssist={() => setScriptAssistOpen(true)}
               disabled={isGenerating}
             />
           </div>
 
-          {/* Right Column: Voice, Language, Style, Generate, Audio Player */}
+          {/* Right Column: Presets, Voice, Language, Style, Generate, Audio Player */}
           <div className="lg:col-span-5 flex flex-col gap-4">
+            <PresetsCard
+              presets={presets}
+              currentVoiceName={voiceName}
+              currentLanguageCode={languageCode}
+              currentStylePreset={stylePreset}
+              currentCustomStyle={customStyle}
+              onApplyPreset={handleApplyPreset}
+              onSavePreset={handleSavePreset}
+              onDeletePreset={handleDeletePreset}
+              onRestoreDefaultPresets={handleRestoreDefaultPresets}
+              disabled={isGenerating}
+            />
+
             <VoiceSelectionCard
               selectedVoiceName={voiceName}
               onSelectVoice={(name) => setVoiceName(name)}
@@ -688,6 +777,15 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {/* Bottom Sheet / Modal: AI Script Writer & Translator */}
+      <ScriptAssistSheet
+        open={scriptAssistOpen}
+        onClose={() => setScriptAssistOpen(false)}
+        currentScript={script}
+        currentLanguageCode={languageCode}
+        onApplyScript={handleApplyAssistedScript}
+      />
 
       {/* Bottom Sheet / Modal: 30-Voice Browser */}
       <VoiceBrowserSheet
