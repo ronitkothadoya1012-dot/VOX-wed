@@ -7,7 +7,7 @@ import {
   formatEstimatedDuration,
   splitIntoChunks,
 } from '../lib/audioEngine';
-import { SAMPLE_SCRIPTS } from '../data/studioCatalog';
+import { HUMAN_VOCAL_CUES, SAMPLE_SCRIPTS } from '../data/studioCatalog';
 
 interface ScriptEditorCardProps {
   value: string;
@@ -83,6 +83,28 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
       setUndoSnapshot(null);
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
     }
+  };
+
+  const handleInsertVocalCue = (tag: string) => {
+    if (disabled) return;
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? value.length;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+    const needsTrailingSpace = after.length === 0 || !/^\s/.test(after);
+    const insertion = `${needsLeadingSpace ? ' ' : ''}${tag}${needsTrailingSpace ? ' ' : ''}`;
+    const next = `${before}${insertion}${after}`.slice(0, MAX_SCRIPT_LENGTH);
+    onChange(next);
+    if (undoSnapshot !== null) setUndoSnapshot(null);
+    requestAnimationFrame(() => {
+      if (el) {
+        const cursor = Math.min(next.length, start + insertion.length);
+        el.focus();
+        el.setSelectionRange(cursor, cursor);
+      }
+    });
   };
 
   const nearLimit = charCount > MAX_SCRIPT_LENGTH * 0.9;
@@ -189,6 +211,25 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
                 className="min-h-[34px] px-3 py-1 rounded-lg bg-studio-surface hover:bg-studio-surface-hover border border-studio-border text-xs font-medium text-studio-text transition-colors whitespace-nowrap"
               >
                 {sample.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {/* Quick vocal cue insertion strip */}
+        {!disabled && (
+          <div className="px-4 sm:px-5 pb-3 pt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <span className="text-[11px] text-studio-muted shrink-0 mr-0.5">
+              Add cue:
+            </span>
+            {HUMAN_VOCAL_CUES.map((cue) => (
+              <button
+                key={cue.tag}
+                type="button"
+                onClick={() => handleInsertVocalCue(cue.tag)}
+                title={`Insert ${cue.tag} at cursor`}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-studio-surface hover:bg-studio-accent-soft hover:text-studio-accent border border-studio-border text-[11px] font-medium text-studio-muted transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
+              >
+                + {cue.label}
               </button>
             ))}
           </div>

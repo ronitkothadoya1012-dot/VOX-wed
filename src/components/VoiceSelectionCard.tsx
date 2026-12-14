@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronRight, Loader2, Play, Square } from 'lucide-react';
+import { Bot, ChevronRight, Loader2, Play, Square } from 'lucide-react';
 import {
   FEATURED_VOICE_NAMES,
   getVoiceByName,
@@ -25,6 +25,8 @@ export function getVoiceAvatarClasses(category: VoiceCategory): string {
       return 'bg-studio-warm-soft text-studio-warm border-studio-warm/25';
     case 'Neutral & Distinctive':
       return 'bg-studio-surface text-studio-text border-studio-border';
+    case 'Robotic':
+      return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30';
   }
 }
 
@@ -66,7 +68,11 @@ export const VoiceSelectionCard: React.FC<VoiceSelectionCardProps> = ({
           className={`w-11 h-11 rounded-xl border flex items-center justify-center font-display text-base font-bold shrink-0 ${getVoiceAvatarClasses(voice.category)}`}
           aria-hidden="true"
         >
-          {voice.name.charAt(0)}
+          {voice.category === 'Robotic' ? (
+            <Bot className="w-5 h-5" />
+          ) : (
+            voice.name.charAt(0)
+          )}
         </div>
 
         <div className="min-w-0 flex-1">
@@ -75,7 +81,9 @@ export const VoiceSelectionCard: React.FC<VoiceSelectionCardProps> = ({
               {voice.name}
             </span>
             <span className="text-[11px] font-medium text-studio-muted whitespace-nowrap">
-              {voice.category}
+              {voice.voiceGender
+                ? `${voice.category} · ${voice.voiceGender}`
+                : voice.category}
             </span>
           </div>
           <p className="text-xs text-studio-muted truncate mt-0.5">
@@ -118,6 +126,7 @@ export const VoiceSelectionCard: React.FC<VoiceSelectionCardProps> = ({
       >
         {FEATURED_VOICE_NAMES.map((name) => {
           const isSelected = name === selectedVoiceName;
+          const isRoboticChip = getVoiceByName(name).category === 'Robotic';
           return (
             <button
               key={name}
@@ -125,13 +134,14 @@ export const VoiceSelectionCard: React.FC<VoiceSelectionCardProps> = ({
               disabled={disabled}
               onClick={() => onSelectVoice(name)}
               aria-pressed={isSelected}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-studio-accent ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-studio-accent ${
                 isSelected
                   ? 'bg-studio-accent text-studio-on-accent border-studio-accent font-semibold'
                   : 'bg-studio-surface text-studio-text border-studio-border hover:bg-studio-surface-hover'
               }`}
             >
-              {name}
+              {isRoboticChip && <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+              <span>{name}</span>
             </button>
           );
         })}

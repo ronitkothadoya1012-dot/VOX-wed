@@ -12,6 +12,9 @@ interface LanguageStyleControlsProps {
   onStylePresetChange: (preset: string) => void;
   customStyle: string;
   onCustomStyleChange: (custom: string) => void;
+  humanRealism: boolean;
+  onHumanRealismChange: (enabled: boolean) => void;
+  isRoboticVoice?: boolean;
   disabled?: boolean;
 }
 
@@ -22,6 +25,9 @@ export const LanguageStyleControls: React.FC<LanguageStyleControlsProps> = ({
   onStylePresetChange,
   customStyle,
   onCustomStyleChange,
+  humanRealism,
+  onHumanRealismChange,
+  isRoboticVoice = false,
   disabled = false,
 }) => {
   return (
@@ -135,6 +141,36 @@ export const LanguageStyleControls: React.FC<LanguageStyleControlsProps> = ({
               </button>
             )}
           </div>
+        </div>
+        {/* Human Realism Toggle */}
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-studio-border/70">
+          <div className="min-w-0">
+            <p className="font-display text-xs font-semibold text-studio-text">
+              {isRoboticVoice ? 'Robotic Voice Processor' : 'Human Realism'}
+            </p>
+            <p className="text-[11px] text-studio-muted mt-0.5 leading-relaxed">
+              {isRoboticVoice
+                ? 'Active for this robotic pack — metallic resonance and synthetic cadence applied (human breaths & chuckles paused).'
+                : 'Automatically adds natural breaths, chuckles, sighs, and pauses using flagship Gemini 3.8 Flash TTS.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isRoboticVoice ? false : humanRealism}
+            aria-label="Toggle Human Realism vocal cues"
+            disabled={disabled || isRoboticVoice}
+            onClick={() => onHumanRealismChange(!humanRealism)}
+            className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-studio-accent ${
+              !isRoboticVoice && humanRealism ? 'bg-studio-accent' : 'bg-studio-border'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                !isRoboticVoice && humanRealism ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
         </div>
       </section>
     </>

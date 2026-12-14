@@ -5,6 +5,7 @@ export interface StudioSettings {
   modelPreference: ModelPreference;
   defaultSpeed: number;
   autoPlay: boolean;
+  humanRealism: boolean;
 }
 
 export interface StudioDraft {
@@ -83,9 +84,10 @@ export const DEFAULT_STUDIO_PRESETS: StudioPreset[] = [
 ];
 
 export const DEFAULT_SETTINGS: StudioSettings = {
-  modelPreference: 'lite',
+  modelPreference: 'expressive',
   defaultSpeed: 1,
   autoPlay: true,
+  humanRealism: true,
 };
 
 export function loadThemePreference(): ThemePreference {
@@ -112,7 +114,7 @@ export function loadStudioSettings(): StudioSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<StudioSettings>;
     return {
-      modelPreference: parsed.modelPreference === 'expressive' ? 'expressive' : 'lite',
+      modelPreference: parsed.modelPreference === 'lite' ? 'lite' : 'expressive',
       defaultSpeed:
         typeof parsed.defaultSpeed === 'number' &&
         parsed.defaultSpeed >= 0.5 &&
@@ -120,6 +122,8 @@ export function loadStudioSettings(): StudioSettings {
           ? parsed.defaultSpeed
           : 1,
       autoPlay: typeof parsed.autoPlay === 'boolean' ? parsed.autoPlay : true,
+      humanRealism:
+        typeof parsed.humanRealism === 'boolean' ? parsed.humanRealism : true,
     };
   } catch {
     return DEFAULT_SETTINGS;

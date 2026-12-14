@@ -76,7 +76,6 @@ interface ScriptAssistRequestBody {
   topic?: string;
   script?: string;
   tone?: string;
-  duration?: '20s' | '45s' | '90s';
   targetLanguageLabel?: string;
 }
 
@@ -86,6 +85,102 @@ interface TTSRequestBody {
   languageCode?: string | null;
   styleInstruction?: string | null;
   modelPreference?: 'lite' | 'expressive';
+  humanRealism?: boolean;
+}
+
+const VALID_VOCAL_TAG_PATTERN =
+  /<(chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>/i;
+
+function normalizeVocalTags(input: string): string {
+  // Convert legacy square-bracket vocal cues like [chuckle] or [sigh] into Gemini 3.8 <chuckle> / <sigh>
+  return input.replace(
+    /\[(chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)\]/gi,
+    (_m, tag: string) => `<${tag.toLowerCase()}>`
+  );
+}
+
+function stripVocalTagsForCompare(input: string): string {
+  return input
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Automatically weaves tasteful, realistic Gemini 3.8 inline vocal cues
+ * (<breath>, <chuckle>, <sigh>, <laugh>, <gasp>, <short pause>) into plain text
+ * while strictly preserving every spoken word verbatim. Uses text quota (not TTS quota).
+ */
+async function enrichTextWithHumanCues(
+  rawText: string,
+  styleInstruction: string | null
+): Promise<string> {
+  const normalized = normalizeVocalTags(rawText);
+  // Skip if user already added explicit vocal cues or text is ultra-short (e.g. voice previews)
+  if (VALID_VOCAL_TAG_PATTERN.test(normalized) || normalized.length < 35) {
+    return normalized;
+  }
+
+  const systemInstruction =
+    'You are a voice director preparing a transcript for Gemini 3.8 Flash TTS. ' +
+    'Your job is to insert ONLY subtle, hyper-realistic inline vocal tags at natural human moments so the voice sounds alive and unscripted. ' +
+    'Allowed tags ONLY: <breath>, <chuckle>, <sigh>, <laugh>, <gasp>, <short pause>. ' +
+    'CRITICAL RULES:\n' +
+    '1. NEVER change, add, remove, translate, or reorder ANY spoken word or punctuation from the original text.\n' +
+    '2. Insert 2 to 5 well-placed tags per paragraph (never spam tags on every sentence).\n' +
+    '3. Match the emotion: use <chuckle> or <laugh> on warm, witty, or lighthearted lines; <sigh> on reflective, tired, relieved, or poignant lines; <gasp> on surprising reveals; <breath> and <short pause> at natural narrative transitions.\n' +
+    '4. Output ONLY the tagged transcript text with zero commentary, quotes, or markdown.';
+
+  const prompt =
+    `Speaking style: ${styleInstruction || 'Natural, warm, expressive human conversation'}\n\n` +
+    `Transcript:\n${normalized}`;
+
+  try {
+    const response = await textAi.models.generateContent({
+      model: 'gemini-3.5-flash-lite',
+      contents: prompt,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+    });
+
+    const candidate = (response.text ?? '')
+      .replace(/^```[\w-]*\n?/g, '')
+      .replace(/\n?```$/g, '')
+      .trim();
+
+    if (!candidate) return normalized;
+
+    // Strip any unknown angle-bracket tags just in case
+    const cleaned = candidate.replace(
+      /<(?!\/?(?:chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>)[^>]+>/gi,
+      ''
+    );
+
+    // Strictly verify that spoken words were preserved verbatim
+    if (stripVocalTagsForCompare(cleaned) === stripVocalTagsForCompare(normalized)) {
+      return cleaned;
+    }
+
+    return normalized;
+  } catch {
+    return normalized;
+  }
+}
+
+function buildHumanStyleMetadata(
+  styleInstruction: string | null,
+  humanRealism: boolean
+): string | null {
+  const base = styleInstruction?.trim() || '';
+  if (!humanRealism) {
+    return base || null;
+  }
+  const realismDirective =
+    'Hyper-realistic, lifelike human speaker with natural breathing, expressive pitch and pacing, genuine warmth, subtle conversational micro-pauses, and natural performance of inline cues like chuckles and sighs';
+  return base ? `${base}. ${realismDirective}` : realismDirective;
 }
 
 function getHttpStatusFromError(err: unknown): number {
@@ -442,8 +537,6 @@ async function createServer() {
       typeof body.tone === 'string' && body.tone.trim().length > 0
         ? body.tone.trim().slice(0, 120)
         : 'Natural and engaging';
-    const duration =
-      body.duration === '45s' || body.duration === '90s' ? body.duration : '20s';
     const targetLanguageLabel =
       typeof body.targetLanguageLabel === 'string' &&
       body.targetLanguageLabel.trim().length > 0
@@ -460,33 +553,34 @@ async function createServer() {
       return;
     }
 
-    const wordTarget =
-      duration === '90s' ? '200 to 230 words' : duration === '45s' ? '100 to 120 words' : '45 to 55 words';
-
     const systemInstruction =
-      'You are a professional voiceover scriptwriter for a text-to-speech studio. ' +
+      'You are a professional voiceover scriptwriter for Gemini 3.8 Flash TTS. ' +
       'Return ONLY the clean spoken script text ready to be read aloud verbatim. ' +
-      'Do NOT include titles, headings, markdown, bold/asterisks, bullet points, quotes around the whole script, or stage directions like [pause] or (smiles). ' +
-      'Use natural punctuation and sentence rhythm so it sounds effortless when spoken.';
+      'Do NOT include titles, headings, markdown, bold/asterisks, bullet points, quotes around the whole script, or square-bracket directions. ' +
+      'Use natural conversational rhythm and tastefully include 2 to 4 subtle Gemini 3.8 inline vocal cues where emotionally natural—using ONLY <breath>, <chuckle>, <sigh>, <laugh>, <gasp>, or <short pause>—so the voice sounds genuinely human and expressive.';
 
     let prompt = '';
     if (mode === 'write') {
       prompt =
         `Write a spoken voiceover script about: "${topic}".\n` +
-        `Target spoken length: about ${duration} (${wordTarget}).\n` +
         `Tone/style: ${tone}.\n` +
         `Language: ${targetLanguageLabel}.\n` +
+        'Automatically choose the most natural spoken duration based on the topic depth and delivery tone ' +
+        '(for example: quick intros/hooks ~15-25 seconds / 40-65 words; news briefs or concise explanations ~30-45 seconds / 75-115 words; school presentations or storytelling ~45-75 seconds / 115-185 words; or follow any explicit length mentioned in the topic). ' +
+        'Keep the script focused and under 1,100 characters unless the topic specifically asks for a longer speech. ' +
+        'Include natural human vocal cues (<breath>, <chuckle>, <sigh>, <short pause>, or <gasp> only where they fit the tone naturally). ' +
         'Output only the spoken text.';
     } else if (mode === 'polish') {
       prompt =
-        `Rewrite and polish the following script for smooth, natural text-to-speech delivery.\n` +
+        `Rewrite and polish the following script for hyper-realistic, natural human text-to-speech delivery.\n` +
         `Target style/goal: ${tone}.\n` +
-        'Keep the original language and core meaning. Output only the polished spoken text.\n\n' +
+        'Keep the original language and core meaning, and weave in 2 to 4 subtle inline cues (<breath>, <chuckle>, <sigh>, <short pause>) where a real human speaker would naturally react or pause. Output only the polished spoken text.\n\n' +
         `Script:\n${script}`;
     } else {
       prompt =
         `Translate the following spoken script into ${targetLanguageLabel}.\n` +
-        'Make it sound natural, fluent, and ready to be read aloud by a voice actor. ' +
+        'Make it sound natural, fluent, and ready to be read aloud by a human voice actor. ' +
+        'Preserve any inline vocal cues like <chuckle>, <sigh>, <breath>, <laugh>, <gasp>, or <short pause> in natural positions. ' +
         'Output only the translated spoken text.\n\n' +
         `Script:\n${script}`;
     }
@@ -580,9 +674,11 @@ async function createServer() {
         : null;
     const styleInstruction =
       typeof body.styleInstruction === 'string' && body.styleInstruction.trim().length > 0
-        ? body.styleInstruction.trim().slice(0, 240)
+        ? body.styleInstruction.trim().slice(0, 320)
         : null;
-    const modelPreference = body.modelPreference === 'expressive' ? 'expressive' : 'lite';
+    const humanRealism = body.humanRealism !== false;
+    const modelPreference =
+      body.modelPreference === 'lite' && !humanRealism ? 'lite' : body.modelPreference === 'lite' ? 'lite' : 'expressive';
 
     if (!rawText) {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
@@ -599,13 +695,6 @@ async function createServer() {
       return;
     }
 
-    const primaryModel =
-      modelPreference === 'expressive' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
-    const fallbackModel =
-      primaryModel === 'gemini-3.8-flash-lite-tts'
-        ? 'gemini-3.8-flash-tts'
-        : 'gemini-3.8-flash-lite-tts';
-
     // Listen on res (NOT req — in Node 16+, req emits 'close' as soon as the POST body finishes reading!)
     let clientDisconnected = false;
     res.on('close', () => {
@@ -613,6 +702,28 @@ async function createServer() {
         clientDisconnected = true;
       }
     });
+
+    // Enrich with realistic inline human vocal cues (<breath>, <chuckle>, <sigh>, <short pause>) when Human Realism is enabled
+    const enrichedText = humanRealism
+      ? await enrichTextWithHumanCues(rawText, styleInstruction)
+      : normalizeVocalTags(rawText);
+
+    if (clientDisconnected || res.writableEnded) return;
+
+    const effectiveStyleMetadata = buildHumanStyleMetadata(
+      styleInstruction,
+      humanRealism
+    );
+
+    // Flagship gemini-3.8-flash-tts renders human vocal bursts (<chuckle>, <sigh>, <breath>) best
+    const primaryModel =
+      humanRealism || modelPreference === 'expressive'
+        ? 'gemini-3.8-flash-tts'
+        : 'gemini-3.8-flash-lite-tts';
+    const fallbackModel =
+      primaryModel === 'gemini-3.8-flash-lite-tts'
+        ? 'gemini-3.8-flash-tts'
+        : 'gemini-3.8-flash-lite-tts';
 
     const getActiveExhaustedModels = (): ExhaustedModelInfo[] => {
       const currentNow = Date.now();
@@ -644,10 +755,10 @@ async function createServer() {
       try {
         const result = await synthesizeWithModel({
           model,
-          text: rawText,
+          text: enrichedText,
           voiceName,
           languageCode,
-          styleInstruction,
+          styleInstruction: effectiveStyleMetadata,
         });
         modelCooldownUntil.delete(model);
         modelDailyExhaustedInfo.delete(model);
@@ -655,6 +766,7 @@ async function createServer() {
         if (clientDisconnected || res.writableEnded) return;
         res.json({
           ...result,
+          directedText: enrichedText,
           exhaustedModels: getActiveExhaustedModels(),
           serverQuota,
         });

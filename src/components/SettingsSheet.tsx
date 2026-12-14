@@ -5,6 +5,7 @@ import type {
   StudioSettings,
   ThemePreference,
 } from '../lib/storage';
+import { STUDIO_VOICES } from '../data/studioCatalog';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StudioSheet } from './StudioSheet';
 
@@ -43,14 +44,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   const modelOptions: { id: ModelPreference; title: string; desc: string }[] = [
     {
-      id: 'lite',
-      title: 'Gemini 3.8 Flash Lite TTS',
-      desc: 'Fast, low-latency studio synthesis for everyday scripts (default).',
-    },
-    {
       id: 'expressive',
       title: 'Gemini 3.8 Flash TTS',
-      desc: 'Flagship expressive engine with richer vocal nuance and cadence.',
+      desc: 'Flagship expressive engine with lifelike breaths, chuckles, sighs, and rich human cadence (default).',
+    },
+    {
+      id: 'lite',
+      title: 'Gemini 3.8 Flash Lite TTS',
+      desc: 'Fast, low-latency studio engine used when Human Realism is off or as automatic failover.',
     },
   ];
 
@@ -217,7 +218,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               <div className="text-xs">
                 <p className="font-medium text-studio-text">Cached voice previews</p>
                 <p className="text-studio-muted font-mono tabular-nums mt-0.5">
-                  {previewCacheCount} of 30 voices cached
+                  {previewCacheCount} of {STUDIO_VOICES.length} voices cached
                 </p>
               </div>
               <button

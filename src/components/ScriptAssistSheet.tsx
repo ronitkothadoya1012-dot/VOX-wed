@@ -16,7 +16,6 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { StudioSheet } from './StudioSheet';
 
 type AssistMode = 'write' | 'polish' | 'translate';
-type DurationOption = '20s' | '45s' | '90s';
 
 interface ScriptAssistSheetProps {
   open: boolean;
@@ -69,7 +68,6 @@ export const ScriptAssistSheet: React.FC<ScriptAssistSheetProps> = ({
 
   const [mode, setMode] = useState<AssistMode>('write');
   const [topic, setTopic] = useState('');
-  const [duration, setDuration] = useState<DurationOption>('20s');
   const [writeTone, setWriteTone] = useState<string>(WRITE_TONES[0]);
   const [polishGoal, setPolishGoal] = useState<string>(POLISH_GOALS[0]);
   const [writeLangCode, setWriteLangCode] = useState<string>(
@@ -153,7 +151,6 @@ export const ScriptAssistSheet: React.FC<ScriptAssistSheetProps> = ({
           topic: topic.trim(),
           script: currentScript.trim(),
           tone: mode === 'write' ? writeTone : polishGoal,
-          duration,
           targetLanguageLabel: targetLanguage.label,
         }),
         signal: controller.signal,
@@ -275,59 +272,36 @@ export const ScriptAssistSheet: React.FC<ScriptAssistSheetProps> = ({
               </div>
             </div>
 
-            {/* Length + Language Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <span className="block text-xs font-medium text-studio-muted">
-                  Spoken length
-                </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(['20s', '45s', '90s'] as DurationOption[]).map((dur) => {
-                    const active = duration === dur;
-                    return (
-                      <button
-                        key={dur}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setDuration(dur)}
-                        className={`min-h-[40px] rounded-xl font-mono text-xs border transition-colors ${
-                          active
-                            ? 'bg-studio-accent text-studio-on-accent border-studio-accent font-semibold'
-                            : 'bg-studio-surface text-studio-text border-studio-border hover:bg-studio-surface-hover'
-                        }`}
-                      >
-                        ~{dur}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
+            {/* Language Selector */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="vox-ai-write-lang"
                   className="block text-xs font-medium text-studio-muted"
                 >
                   Language
                 </label>
-                <div className="relative">
-                  <select
-                    id="vox-ai-write-lang"
-                    value={writeLangCode}
-                    onChange={(e) => setWriteLangCode(e.target.value)}
-                    className="w-full min-h-[40px] appearance-none rounded-xl bg-studio-surface border border-studio-border pl-3 pr-9 py-2 text-xs font-medium text-studio-text focus:outline-none focus:border-studio-accent cursor-pointer"
-                  >
-                    {EXPLICIT_LANGUAGES.map((lang) => (
-                      <option key={lang.code} value={lang.code!}>
-                        {lang.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown
-                    className="w-4 h-4 text-studio-muted absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                </div>
+                <span className="text-[11px] text-studio-muted">
+                  Duration auto-fitted to topic &amp; tone
+                </span>
+              </div>
+              <div className="relative">
+                <select
+                  id="vox-ai-write-lang"
+                  value={writeLangCode}
+                  onChange={(e) => setWriteLangCode(e.target.value)}
+                  className="w-full min-h-[42px] appearance-none rounded-xl bg-studio-surface border border-studio-border pl-3.5 pr-10 py-2 text-sm font-medium text-studio-text focus:outline-none focus:border-studio-accent cursor-pointer"
+                >
+                  {EXPLICIT_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code!}>
+                      {lang.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="w-4 h-4 text-studio-muted absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
               </div>
             </div>
 

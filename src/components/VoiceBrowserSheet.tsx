@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Loader2, Play, Search, Square, X } from 'lucide-react';
+import { Bot, Check, Loader2, Play, Search, Square, X } from 'lucide-react';
 import {
   STUDIO_VOICES,
   type StudioVoice,
@@ -22,10 +22,27 @@ interface VoiceBrowserSheetProps {
 }
 
 const FILTERS: { id: CategoryFilter; label: string; count: number }[] = [
-  { id: 'All', label: 'All', count: 30 },
-  { id: 'Feminine', label: 'Feminine', count: 13 },
-  { id: 'Masculine', label: 'Masculine', count: 11 },
-  { id: 'Neutral & Distinctive', label: 'Neutral', count: 6 },
+  { id: 'All', label: 'All', count: STUDIO_VOICES.length },
+  {
+    id: 'Robotic',
+    label: 'Robotic',
+    count: STUDIO_VOICES.filter((v) => v.category === 'Robotic').length,
+  },
+  {
+    id: 'Feminine',
+    label: 'Feminine',
+    count: STUDIO_VOICES.filter((v) => v.category === 'Feminine').length,
+  },
+  {
+    id: 'Masculine',
+    label: 'Masculine',
+    count: STUDIO_VOICES.filter((v) => v.category === 'Masculine').length,
+  },
+  {
+    id: 'Neutral & Distinctive',
+    label: 'Neutral',
+    count: STUDIO_VOICES.filter((v) => v.category === 'Neutral & Distinctive').length,
+  },
 ];
 
 export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
@@ -49,7 +66,8 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
       return (
         voice.name.toLowerCase().includes(q) ||
         voice.characteristics.toLowerCase().includes(q) ||
-        voice.category.toLowerCase().includes(q)
+        voice.category.toLowerCase().includes(q) ||
+        (voice.voiceGender?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [query, category]);
@@ -59,7 +77,7 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
       open={open}
       onClose={onClose}
       title="Voice Library"
-      subtitle="30 Gemini studio voices with cached instant preview"
+      subtitle="30 human + 4 robotic voices with cached instant preview"
       maxWidthClass="md:max-w-2xl"
     >
       {/* Sticky Search & Category Filters */}
@@ -73,7 +91,7 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by voice name or tone (e.g. warm, velvety, crisp)..."
+            placeholder="Search voice name, tone, or robot (e.g. ARIA, warm, mech)..."
             aria-label="Search voices"
             className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-studio-surface border border-studio-border text-sm text-studio-text placeholder:text-studio-muted/70 focus:outline-none focus:border-studio-accent"
           />
@@ -164,7 +182,11 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
                     className={`w-10 h-10 rounded-xl border flex items-center justify-center font-display text-sm font-bold shrink-0 ${getVoiceAvatarClasses(voice.category)}`}
                     aria-hidden="true"
                   >
-                    {voice.name.charAt(0)}
+                    {voice.category === 'Robotic' ? (
+                      <Bot className="w-4 h-4" />
+                    ) : (
+                      voice.name.charAt(0)
+                    )}
                   </div>
 
                   <div className="min-w-0 flex-1">
@@ -173,7 +195,9 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
                         {voice.name}
                       </span>
                       <span className="text-[11px] text-studio-muted whitespace-nowrap">
-                        {voice.category}
+                        {voice.voiceGender
+                          ? `${voice.category} · ${voice.voiceGender}`
+                          : voice.category}
                       </span>
                       {isSelected && (
                         <Check className="w-3.5 h-3.5 text-studio-accent shrink-0" />

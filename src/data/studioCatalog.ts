@@ -1,4 +1,10 @@
-export type VoiceCategory = 'Feminine' | 'Masculine' | 'Neutral & Distinctive';
+export type VoiceCategory =
+  | 'Feminine'
+  | 'Masculine'
+  | 'Neutral & Distinctive'
+  | 'Robotic';
+
+export type RobotDspProfile = 'hologram' | 'companion' | 'android' | 'mech';
 
 export interface StudioVoice {
   name: string;
@@ -6,6 +12,14 @@ export interface StudioVoice {
   characteristics: string;
   featured?: boolean;
   sampleLine: string;
+  /** Underlying Gemini prebuilt voice name (defaults to `name` for human voices). */
+  apiVoiceName?: string;
+  /** Displayed voice gender tag for Robotic personas. */
+  voiceGender?: 'Feminine' | 'Masculine';
+  /** Custom PCM robotic audio processor profile. */
+  robotDspProfile?: RobotDspProfile;
+  /** Expressive robotic delivery instruction sent via speechMetadata.style. */
+  robotStyleDirective?: string;
 }
 
 export interface StudioLanguage {
@@ -18,8 +32,8 @@ export const FEATURED_VOICE_NAMES = [
   'Zephyr',
   'Charon',
   'Aoede',
-  'Puck',
-  'Schedar',
+  'ARIA-7',
+  'UNIT-09',
 ] as const;
 
 export const STUDIO_VOICES: StudioVoice[] = [
@@ -214,6 +228,58 @@ export const STUDIO_VOICES: StudioVoice[] = [
     characteristics: 'Casual, unscripted, natural',
     sampleLine: 'Hey, I am Zubenelgenubi. Casual, unscripted rhythm that sounds completely natural.',
   },
+
+  // Robotic Voice Packs (4: 2 Feminine, 2 Masculine)
+  {
+    name: 'ARIA-7',
+    category: 'Robotic',
+    voiceGender: 'Feminine',
+    apiVoiceName: 'Erinome',
+    robotDspProfile: 'hologram',
+    featured: true,
+    characteristics: 'Sleek holographic AI · poised, crisp, calm precision',
+    robotStyleDirective:
+      'Synthetic holographic AI assistant robot voice. Speak with ultra-crisp, steady, evenly spaced mechanical syllables, cool poise, metallic detachment, and zero human breathing or laughter',
+    sampleLine:
+      'System online. I am ARIA-7. Precision holographic vocal matrix calibrated and ready for your command.',
+  },
+  {
+    name: 'NOVA-X',
+    category: 'Robotic',
+    voiceGender: 'Feminine',
+    apiVoiceName: 'Laomedeia',
+    robotDspProfile: 'companion',
+    characteristics: 'Quirky companion bot · upbeat, digitized, playful',
+    robotStyleDirective:
+      'Playful upbeat companion robot voice. Speak with lively staccato digitized rhythm, bright synthetic pitch shifts, and energetic mechanical charm with zero human sighs',
+    sampleLine:
+      'Beep-boop! NOVA-X reporting for duty! Circuits charged, smile subroutines active, let us create something awesome!',
+  },
+  {
+    name: 'UNIT-09',
+    category: 'Robotic',
+    voiceGender: 'Masculine',
+    apiVoiceName: 'Iapetus',
+    robotDspProfile: 'android',
+    featured: true,
+    characteristics: 'Analytical android · deadpan, logical, clipped monotone',
+    robotStyleDirective:
+      'Analytical deadpan android robot voice. Speak in a flat, methodical, strictly logical monotone with clipped mechanical syllable timing and zero emotional warmth',
+    sampleLine:
+      'Greetings, human. Designation UNIT-09. All logical processors are functioning within optimal parameters.',
+  },
+  {
+    name: 'TITAN-V',
+    category: 'Robotic',
+    voiceGender: 'Masculine',
+    apiVoiceName: 'Orus',
+    robotDspProfile: 'mech',
+    characteristics: 'Heavy mech commander · deep, booming, cybernetic',
+    robotStyleDirective:
+      'Deep, imposing heavy-mech commander robot voice. Speak slowly with commanding, resonant mechanical power, deliberate robotic pacing, and booming metallic authority',
+    sampleLine:
+      'Systems engaged. This is TITAN-V. Heavy cybernetic vocal core online. State your directive.',
+  },
 ];
 
 export const STUDIO_LANGUAGES: StudioLanguage[] = [
@@ -276,11 +342,19 @@ export function getLanguageByCode(code: string | null): StudioLanguage {
   return STUDIO_LANGUAGES.find((l) => l.code === code) ?? STUDIO_LANGUAGES[0];
 }
 
+export const HUMAN_VOCAL_CUES = [
+  { label: 'Chuckle', tag: '<chuckle>' },
+  { label: 'Sigh', tag: '<sigh>' },
+  { label: 'Breath', tag: '<breath>' },
+  { label: 'Laugh', tag: '<laugh>' },
+  { label: 'Gasp', tag: '<gasp>' },
+  { label: 'Pause', tag: '<short pause>' },
+] as const;
+
 /**
- * Prompt framing rule:
- * When "Natural and conversational" is selected with no custom style, send the raw transcript unchanged.
- * Otherwise, prepend a concise director's instruction instructing the model to deliver the transcript
- * verbatim in that speaking style and speak only the transcript words.
+ * Gemini 3.8 TTS styling rule:
+ * Keep the transcript clean (preserving any inline vocal cues like <chuckle>, <sigh>, <breath>)
+ * and pass the broad delivery style cleanly via speechMetadata.style on the server.
  */
 export function buildFramedPrompt(
   transcriptChunk: string,
@@ -293,7 +367,7 @@ export function buildFramedPrompt(
   if (isDefaultPreset && !trimmedCustom) {
     return {
       text: transcriptChunk,
-      styleInstruction: null,
+      styleInstruction: DEFAULT_SPEAKING_STYLE,
       displayStyle: DEFAULT_SPEAKING_STYLE,
     };
   }
@@ -304,10 +378,8 @@ export function buildFramedPrompt(
       : `${presetStyle}, ${trimmedCustom}`
     : presetStyle;
 
-  const framedText = `Deliver the following transcript verbatim in a ${effectiveStyle} speaking style. Speak only the transcript words and do not add commentary:\n\n${transcriptChunk}`;
-
   return {
-    text: framedText,
+    text: transcriptChunk,
     styleInstruction: effectiveStyle,
     displayStyle: trimmedCustom || presetStyle,
   };

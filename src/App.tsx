@@ -13,6 +13,7 @@ import {
   DEFAULT_SPEAKING_STYLE,
   SPEAKING_STYLE_PRESETS,
   getLanguageByCode,
+  getVoiceByName,
   type StudioVoice,
 } from './data/studioCatalog';
 import {
@@ -350,6 +351,7 @@ export default function App() {
         stylePreset,
         customStyle,
         modelPreference: settings.modelPreference,
+        humanRealism: settings.humanRealism,
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
         onQuotaEvent: handleQuotaEvent,
@@ -422,6 +424,7 @@ export default function App() {
     stylePreset,
     customStyle,
     settings.modelPreference,
+    settings.humanRealism,
     settings.autoPlay,
     handleQuotaEvent,
   ]);
@@ -690,6 +693,11 @@ export default function App() {
               onStylePresetChange={setStylePreset}
               customStyle={customStyle}
               onCustomStyleChange={setCustomStyle}
+              humanRealism={settings.humanRealism}
+              onHumanRealismChange={(enabled) =>
+                handleUpdateSettings({ ...settings, humanRealism: enabled })
+              }
+              isRoboticVoice={Boolean(getVoiceByName(voiceName).robotDspProfile)}
               disabled={isGenerating}
             />
 
@@ -771,7 +779,9 @@ export default function App() {
             {/* Daily Quota Tracker (Flash Lite & Flash) */}
             <DailyQuotaCard
               quota={dailyQuota}
-              activeModelPreference={settings.modelPreference}
+              activeModelPreference={
+                settings.humanRealism ? 'expressive' : settings.modelPreference
+              }
               onChangeTier={handleChangeQuotaTier}
             />
           </div>

@@ -1,4 +1,8 @@
-import { buildFramedPrompt } from '../data/studioCatalog';
+import {
+  buildFramedPrompt,
+  getVoiceByName,
+  type RobotDspProfile,
+} from '../data/studioCatalog';
 import {
   getCachedVoicePreview,
   saveCachedVoicePreview,
@@ -97,7 +101,7 @@ export function splitIntoChunks(input: string, maxChars = CHUNK_THRESHOLD): stri
  * Estimates spoken duration in seconds for mixed Latin, Indic, Arabic, and CJK scripts.
  */
 export function estimateReadingSeconds(text: string): number {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/<[^>]+>/g, ' ').trim();
   if (!trimmed) return 0;
 
   const cjkMatches = trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g);
@@ -135,7 +139,7 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-interface DecodedPcm {
+export interface DecodedPcm {
   pcm: Uint8Array;
   sampleRate: number;
   channels: number;
@@ -206,6 +210,213 @@ export function extractPcmFromAudioBytes(bytes: Uint8Array): DecodedPcm {
     sampleRate,
     channels,
     bitsPerSample,
+  };
+}
+
+interface RobotDspParams {
+  combDelayMs: number;
+  combFeedback: number;
+  combWet: number;
+  secondaryTapMs: number;
+  secondaryTapGain: number;
+  ringFreqHz: number;
+  ringWet: number;
+  ringLfoHz: number;
+  ringLfoDepthHz: number;
+  sampleHoldMix: number;
+  drive: number;
+  toneTilt: number; // positive = crisp bright hologram, negative = deep heavy mech
+}
+
+const ROBOT_DSP_PROFILES: Record<RobotDspProfile, RobotDspParams> = {
+  // ARIA-7: Sleek holographic AI — glassy metallic shimmer, high clarity
+  hologram: {
+    combDelayMs: 4.2,
+    combFeedback: 0.30,
+    combWet: 0.36,
+    secondaryTapMs: 1.9,
+    secondaryTapGain: 0.16,
+    ringFreqHz: 118,
+    ringWet: 0.16,
+    ringLfoHz: 0,
+    ringLfoDepthHz: 0,
+    sampleHoldMix: 0,
+    drive: 1.05,
+    toneTilt: 0.22,
+  },
+  // NOVA-X: Quirky upbeat companion bot — bright digitized sparkle + chirpy modulation
+  companion: {
+    combDelayMs: 3.0,
+    combFeedback: 0.36,
+    combWet: 0.40,
+    secondaryTapMs: 1.4,
+    secondaryTapGain: 0.14,
+    ringFreqHz: 185,
+    ringWet: 0.21,
+    ringLfoHz: 6.0,
+    ringLfoDepthHz: 14,
+    sampleHoldMix: 0.20,
+    drive: 1.12,
+    toneTilt: 0.18,
+  },
+  // UNIT-09: Analytical deadpan android — hollow metallic chassis + steady synthetic hum
+  android: {
+    combDelayMs: 6.4,
+    combFeedback: 0.42,
+    combWet: 0.45,
+    secondaryTapMs: 3.1,
+    secondaryTapGain: 0.15,
+    ringFreqHz: 84,
+    ringWet: 0.24,
+    ringLfoHz: 0,
+    ringLfoDepthHz: 0,
+    sampleHoldMix: 0.16,
+    drive: 1.15,
+    toneTilt: 0.04,
+  },
+  // TITAN-V: Heavy armored mech commander — deep resonant metallic hull + sub-harmonic grit
+  mech: {
+    combDelayMs: 9.6,
+    combFeedback: 0.45,
+    combWet: 0.48,
+    secondaryTapMs: 4.8,
+    secondaryTapGain: 0.22,
+    ringFreqHz: 56,
+    ringWet: 0.28,
+    ringLfoHz: 0,
+    ringLfoDepthHz: 0,
+    sampleHoldMix: 0.10,
+    drive: 1.45,
+    toneTilt: -0.24,
+  },
+};
+
+/**
+ * Pure 16-bit PCM robotic voice processor baked directly into the WAV output.
+ * Combines a short metallic comb resonator, envelope-gated ring modulation
+ * (zero hum during silence), gentle digital texture, and a soft studio limiter.
+ */
+export function applyRoboticDsp(
+  decoded: DecodedPcm,
+  profile: RobotDspProfile
+): DecodedPcm {
+  if (decoded.bitsPerSample !== 16 || decoded.pcm.length < 4) {
+    return decoded;
+  }
+
+  const cfg = ROBOT_DSP_PROFILES[profile];
+  const sampleRate = decoded.sampleRate || DEFAULT_SAMPLE_RATE;
+  const channels = Math.max(1, decoded.channels || 1);
+  const totalSamples = Math.floor(decoded.pcm.length / 2);
+  const frames = Math.floor(totalSamples / channels);
+
+  const inView = new DataView(
+    decoded.pcm.buffer,
+    decoded.pcm.byteOffset,
+    totalSamples * 2
+  );
+  const outBytes = new Uint8Array(totalSamples * 2);
+  const outView = new DataView(outBytes.buffer);
+
+  const delaySamples = Math.max(8, Math.round((sampleRate * cfg.combDelayMs) / 1000));
+  const secondaryDelaySamples = Math.max(
+    4,
+    Math.min(delaySamples - 1, Math.round((sampleRate * cfg.secondaryTapMs) / 1000))
+  );
+
+  // Per-channel state for clean mono or stereo processing
+  const delayLines = Array.from({ length: channels }, () => new Float32Array(delaySamples));
+  const lpStates = new Float32Array(channels);
+  const heldSamples = new Float32Array(channels);
+  let writeIdx = 0;
+
+  let env = 0;
+  let ringPhase = 0;
+  const twoPi = Math.PI * 2;
+  const lpAlpha = 1 - Math.exp((-twoPi * 1100) / sampleRate);
+  const driveNorm = Math.tanh(cfg.drive) || 1;
+  const limiterNorm = Math.tanh(0.92);
+
+  for (let frame = 0; frame < frames; frame++) {
+    // Advance ring-modulation oscillator (with optional LFO shimmer for companion bot)
+    const lfoOffset =
+      cfg.ringLfoDepthHz > 0
+        ? Math.sin((twoPi * cfg.ringLfoHz * frame) / sampleRate) * cfg.ringLfoDepthHz
+        : 0;
+    ringPhase += (twoPi * (cfg.ringFreqHz + lfoOffset)) / sampleRate;
+    if (ringPhase >= twoPi) ringPhase -= twoPi;
+    const carrier = Math.sin(ringPhase);
+
+    // Measure peak amplitude across channels to drive the silence gate
+    let frameAbs = 0;
+    for (let ch = 0; ch < channels; ch++) {
+      const sample = inView.getInt16((frame * channels + ch) * 2, true) / 32768;
+      const absVal = Math.abs(sample);
+      if (absVal > frameAbs) frameAbs = absVal;
+    }
+
+    // Fast attack, smooth release envelope so silence/pauses stay noise-free
+    const envCoeff = frameAbs > env ? 0.045 : 0.0025;
+    env += (frameAbs - env) * envCoeff;
+    const speechGate = Math.min(1, env / 0.014);
+
+    const readIdx = writeIdx;
+    const secReadIdx = (writeIdx - secondaryDelaySamples + delaySamples) % delaySamples;
+
+    for (let ch = 0; ch < channels; ch++) {
+      const idx = frame * channels + ch;
+      const dry = inView.getInt16(idx * 2, true) / 32768;
+
+      // Subtle 2x sample-and-hold digital stepping when configured
+      if (frame % 2 === 0) {
+        heldSamples[ch] = dry;
+      }
+      const textured =
+        cfg.sampleHoldMix > 0
+          ? dry * (1 - cfg.sampleHoldMix) + heldSamples[ch] * cfg.sampleHoldMix
+          : dry;
+
+      // Short metallic comb resonator + secondary chassis tap
+      const line = delayLines[ch];
+      const delayed = line[readIdx];
+      const secDelayed = line[secReadIdx];
+      const combInput = textured + delayed * cfg.combFeedback;
+      line[writeIdx] = Math.max(-1.5, Math.min(1.5, combInput));
+
+      const metallic =
+        textured * (1 - cfg.combWet) +
+        (delayed + secDelayed * cfg.secondaryTapGain) * cfg.combWet;
+
+      // Envelope-gated ring modulation for authentic robotic carrier shimmer
+      const effectiveRingWet = cfg.ringWet * speechGate;
+      const modulated =
+        metallic * (1 - effectiveRingWet) + metallic * carrier * (1.28 * effectiveRingWet);
+
+      // Gentle tonal tilt (brighter hologram vs deeper mech hull)
+      lpStates[ch] += (modulated - lpStates[ch]) * lpAlpha;
+      const lowBand = lpStates[ch];
+      const highBand = modulated - lowBand;
+      const tilted =
+        cfg.toneTilt >= 0
+          ? modulated + highBand * cfg.toneTilt
+          : modulated + lowBand * Math.abs(cfg.toneTilt);
+
+      // Warm saturation + studio soft limiter
+      const driven =
+        cfg.drive > 1.01 ? Math.tanh(tilted * cfg.drive) / driveNorm : tilted;
+      const limited = Math.tanh(driven * 0.92) / limiterNorm;
+      const clamped = Math.max(-1, Math.min(1, limited));
+      outView.setInt16(idx * 2, Math.round(clamped * 32767), true);
+    }
+
+    writeIdx = (writeIdx + 1) % delaySamples;
+  }
+
+  return {
+    pcm: outBytes,
+    sampleRate,
+    channels,
+    bitsPerSample: 16,
   };
 }
 
@@ -348,6 +559,7 @@ async function requestTtsChunk(params: {
   languageCode: string | null;
   styleInstruction: string | null;
   modelPreference: ModelPreference;
+  humanRealism: boolean;
   signal?: AbortSignal;
   onQuotaEvent?: (event: QuotaChunkEvent) => void;
 }): Promise<{ decoded: DecodedPcm; modelUsed: string }> {
@@ -365,7 +577,7 @@ async function requestTtsChunk(params: {
   const timer = window.setTimeout(() => {
     timedOut = true;
     timeoutController.abort();
-  }, 45000);
+  }, 55000);
 
   let res: Response;
   try {
@@ -378,6 +590,7 @@ async function requestTtsChunk(params: {
         languageCode: params.languageCode,
         styleInstruction: params.styleInstruction,
         modelPreference: params.modelPreference,
+        humanRealism: params.humanRealism,
       }),
       signal: timeoutController.signal,
     });
@@ -456,6 +669,7 @@ export async function synthesizeScript(params: {
   stylePreset: string;
   customStyle: string;
   modelPreference: ModelPreference;
+  humanRealism: boolean;
   signal: AbortSignal;
   onProgress?: (progress: SynthesisProgress) => void;
   onQuotaEvent?: (event: QuotaChunkEvent) => void;
@@ -465,8 +679,12 @@ export async function synthesizeScript(params: {
     throw new Error('Please enter a script before generating speech.');
   }
 
+  const voice = getVoiceByName(params.voiceName);
+  const apiVoiceName = voice.apiVoiceName ?? voice.name;
+  const isRobotic = Boolean(voice.robotDspProfile);
+
   const segments: DecodedPcm[] = [];
-  let modelUsed = 'gemini-3.8-flash-lite-tts';
+  let modelUsed = 'gemini-3.8-flash-tts';
   let displayStyle = params.stylePreset;
 
   for (let i = 0; i < chunks.length; i++) {
@@ -479,18 +697,31 @@ export async function synthesizeScript(params: {
     const framed = buildFramedPrompt(chunks[i], params.stylePreset, params.customStyle);
     displayStyle = framed.displayStyle;
 
+    const effectiveStyleInstruction = isRobotic
+      ? framed.styleInstruction && params.stylePreset !== 'Natural and conversational'
+        ? `${voice.robotStyleDirective}. Also adapt delivery tone: ${framed.styleInstruction}`
+        : params.customStyle.trim()
+          ? `${voice.robotStyleDirective}. Also adapt delivery tone: ${framed.styleInstruction}`
+          : (voice.robotStyleDirective ?? framed.styleInstruction)
+      : framed.styleInstruction;
+
     const result = await requestTtsChunk({
       text: framed.text,
       transcriptText: chunks[i],
-      voiceName: params.voiceName,
+      voiceName: apiVoiceName,
       languageCode: params.languageCode,
-      styleInstruction: null, // Prompt framing rule already carries director instruction cleanly
+      styleInstruction: effectiveStyleInstruction,
       modelPreference: params.modelPreference,
+      humanRealism: isRobotic ? false : params.humanRealism,
       signal: params.signal,
       onQuotaEvent: params.onQuotaEvent,
     });
 
-    segments.push(result.decoded);
+    const processed = voice.robotDspProfile
+      ? applyRoboticDsp(result.decoded, voice.robotDspProfile)
+      : result.decoded;
+
+    segments.push(processed);
     modelUsed = result.modelUsed;
   }
 
@@ -522,18 +753,26 @@ export async function getOrSynthesizeVoicePreview(
     return cached;
   }
 
+  const voice = getVoiceByName(voiceName);
+  const apiVoiceName = voice.apiVoiceName ?? voice.name;
+
   const { decoded } = await requestTtsChunk({
     text: sampleLine,
     transcriptText: sampleLine,
-    voiceName,
+    voiceName: apiVoiceName,
     languageCode: 'en-US',
-    styleInstruction: null,
+    styleInstruction: voice.robotStyleDirective ?? 'Warm, lifelike human speaker',
     modelPreference: 'lite',
+    humanRealism: false,
     signal,
     onQuotaEvent,
   });
 
-  const { wavBlob } = encodePcmSegmentsToWav([decoded], 0);
+  const processed = voice.robotDspProfile
+    ? applyRoboticDsp(decoded, voice.robotDspProfile)
+    : decoded;
+
+  const { wavBlob } = encodePcmSegmentsToWav([processed], 0);
   memoryPreviewCache.set(voiceName, wavBlob);
   await saveCachedVoicePreview(voiceName, wavBlob);
   return wavBlob;
