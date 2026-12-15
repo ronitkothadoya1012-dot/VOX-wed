@@ -4,11 +4,19 @@ export type VoiceCategory =
   | 'Neutral & Distinctive'
   | 'Robotic';
 
-export type RobotDspProfile = 'hologram' | 'companion' | 'android' | 'mech';
+export type RobotDspProfile =
+  | 'hologram'
+  | 'companion'
+  | 'android'
+  | 'mech'
+  | 'cyberFeminine'
+  | 'cyberMasculine';
 
 export interface StudioVoice {
   name: string;
   category: VoiceCategory;
+  /** Optional display label override (e.g. "Semi-Robotic" for hybrid human-AI voices). */
+  categoryLabel?: string;
   characteristics: string;
   featured?: boolean;
   sampleLine: string;
@@ -31,7 +39,8 @@ export const FEATURED_VOICE_NAMES = [
   'Kore',
   'Zephyr',
   'Charon',
-  'Aoede',
+  'LYRA-AI',
+  'ORION-AI',
   'ARIA-7',
   'UNIT-09',
 ] as const;
@@ -229,7 +238,35 @@ export const STUDIO_VOICES: StudioVoice[] = [
     sampleLine: 'Hey, I am Zubenelgenubi. Casual, unscripted rhythm that sounds completely natural.',
   },
 
-  // Robotic Voice Packs (4: 2 Feminine, 2 Masculine)
+  // Robotic & Semi-Robotic Voice Packs (6: 3 Feminine, 3 Masculine)
+  {
+    name: 'LYRA-AI',
+    category: 'Robotic',
+    categoryLabel: 'Semi-Robotic',
+    voiceGender: 'Feminine',
+    apiVoiceName: 'Despina',
+    robotDspProfile: 'cyberFeminine',
+    featured: true,
+    characteristics: 'Cyber-human neural AI · warm human voice with subtle futuristic sheen',
+    robotStyleDirective:
+      'Next-generation neural AI voice balancing natural human warmth with sleek futuristic poise. Speak smoothly, warmly, and naturally like a calm human assistant, with subtly polished studio cadence and crystal-clear diction',
+    sampleLine:
+      'Hello, I am LYRA-AI. Natural human warmth blended with just a touch of futuristic neural clarity.',
+  },
+  {
+    name: 'ORION-AI',
+    category: 'Robotic',
+    categoryLabel: 'Semi-Robotic',
+    voiceGender: 'Masculine',
+    apiVoiceName: 'Algieba',
+    robotDspProfile: 'cyberMasculine',
+    featured: true,
+    characteristics: 'Cyber-human advisor AI · smooth human depth with subtle tech gloss',
+    robotStyleDirective:
+      'Refined next-generation neural AI voice blending rich, warm human conversation with subtle synthetic poise. Speak smoothly and naturally like a calm, intelligent human advisor with lightly measured futuristic clarity',
+    sampleLine:
+      'Good evening, I am ORION-AI. Calm human depth refined with a subtle synthetic studio finish.',
+  },
   {
     name: 'ARIA-7',
     category: 'Robotic',

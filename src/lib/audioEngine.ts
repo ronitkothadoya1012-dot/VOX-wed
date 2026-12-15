@@ -289,6 +289,36 @@ const ROBOT_DSP_PROFILES: Record<RobotDspProfile, RobotDspParams> = {
     drive: 1.45,
     toneTilt: -0.24,
   },
+  // LYRA-AI: Semi-robotic feminine neural AI — 85%+ warm human voice with light futuristic sheen
+  cyberFeminine: {
+    combDelayMs: 2.4,
+    combFeedback: 0.16,
+    combWet: 0.14,
+    secondaryTapMs: 1.1,
+    secondaryTapGain: 0.10,
+    ringFreqHz: 145,
+    ringWet: 0.045,
+    ringLfoHz: 0,
+    ringLfoDepthHz: 0,
+    sampleHoldMix: 0,
+    drive: 1.02,
+    toneTilt: 0.16,
+  },
+  // ORION-AI: Semi-robotic masculine neural AI — rich human warmth with subtle synthetic gloss
+  cyberMasculine: {
+    combDelayMs: 3.6,
+    combFeedback: 0.18,
+    combWet: 0.16,
+    secondaryTapMs: 1.7,
+    secondaryTapGain: 0.12,
+    ringFreqHz: 96,
+    ringWet: 0.055,
+    ringLfoHz: 0,
+    ringLfoDepthHz: 0,
+    sampleHoldMix: 0,
+    drive: 1.06,
+    toneTilt: -0.06,
+  },
 };
 
 /**

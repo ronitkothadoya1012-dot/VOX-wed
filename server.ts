@@ -88,8 +88,8 @@ interface TTSRequestBody {
   humanRealism?: boolean;
 }
 
-const VALID_VOCAL_TAG_PATTERN =
-  /<(chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>/i;
+const VALID_VOCAL_TAG_GLOBAL =
+  /<(chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>/gi;
 
 function normalizeVocalTags(input: string): string {
   // Convert legacy square-bracket vocal cues like [chuckle] or [sigh] into Gemini 3.8 <chuckle> / <sigh>
@@ -99,75 +99,133 @@ function normalizeVocalTags(input: string): string {
   );
 }
 
-function stripVocalTagsForCompare(input: string): string {
+function stripAllVocalTags(input: string): string {
+  return input
+    .replace(/<\/?(?:chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>/gi, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ ([.,!?;:।॥])/g, '$1')
+    .trim();
+}
+
+function extractVocalCues(input: string): string[] {
+  const matches = input.match(VALID_VOCAL_TAG_GLOBAL);
+  return matches ? matches.map((tag) => tag.toLowerCase()) : [];
+}
+
+/**
+ * Unicode-aware, punctuation-tolerant word comparator so spacing or punctuation
+ * around AI-inserted tags like "<chuckle>" never causes valid AI cue placement to be discarded.
+ */
+function normalizeWordsForCompare(input: string): string {
   return input
     .replace(/<[^>]+>/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
 
 /**
- * Automatically weaves tasteful, realistic Gemini 3.8 inline vocal cues
- * (<breath>, <chuckle>, <sigh>, <laugh>, <gasp>, <short pause>) into plain text
+ * AI Vocal Director: uses Gemini to analyze emotion, pacing, humor, relief, and emphasis
+ * in the script, then automatically weaves realistic Gemini 3.8 inline vocal cues
+ * (<chuckle>, <sigh>, <breath>, <laugh>, <gasp>, <giggle>, <short pause>) into natural spots
  * while strictly preserving every spoken word verbatim. Uses text quota (not TTS quota).
  */
 async function enrichTextWithHumanCues(
   rawText: string,
-  styleInstruction: string | null
-): Promise<string> {
+  styleInstruction: string | null,
+  options?: { forceReanalyze?: boolean }
+): Promise<{ text: string; cues: string[]; modelUsed: string | null }> {
   const normalized = normalizeVocalTags(rawText);
-  // Skip if user already added explicit vocal cues or text is ultra-short (e.g. voice previews)
-  if (VALID_VOCAL_TAG_PATTERN.test(normalized) || normalized.length < 35) {
-    return normalized;
+  const existingCues = extractVocalCues(normalized);
+
+  // When called automatically during /api/tts, respect cues the user/AI already placed in the script
+  if (!options?.forceReanalyze && existingCues.length > 0) {
+    return { text: normalized, cues: existingCues, modelUsed: null };
+  }
+
+  const cleanSource = options?.forceReanalyze ? stripAllVocalTags(normalized) : normalized;
+  if (cleanSource.length < 12) {
+    return { text: cleanSource, cues: [], modelUsed: null };
   }
 
   const systemInstruction =
-    'You are a voice director preparing a transcript for Gemini 3.8 Flash TTS. ' +
-    'Your job is to insert ONLY subtle, hyper-realistic inline vocal tags at natural human moments so the voice sounds alive and unscripted. ' +
-    'Allowed tags ONLY: <breath>, <chuckle>, <sigh>, <laugh>, <gasp>, <short pause>. ' +
+    'You are an award-winning AI voice director preparing a transcript for Gemini 3.8 Flash TTS. ' +
+    'Analyze the emotional arc, humor, tension, relief, surprise, and natural breathing rhythm of the text, ' +
+    'and automatically insert expressive inline vocal cues at the exact moments a real human speaker would breathe, pause, chuckle, sigh, gasp, or laugh. ' +
+    'Allowed tags ONLY (exact spelling, lowercase): <chuckle>, <sigh>, <breath>, <laugh>, <gasp>, <giggle>, <short pause>, <long pause>. ' +
     'CRITICAL RULES:\n' +
-    '1. NEVER change, add, remove, translate, or reorder ANY spoken word or punctuation from the original text.\n' +
-    '2. Insert 2 to 5 well-placed tags per paragraph (never spam tags on every sentence).\n' +
-    '3. Match the emotion: use <chuckle> or <laugh> on warm, witty, or lighthearted lines; <sigh> on reflective, tired, relieved, or poignant lines; <gasp> on surprising reveals; <breath> and <short pause> at natural narrative transitions.\n' +
-    '4. Output ONLY the tagged transcript text with zero commentary, quotes, or markdown.';
+    '1. NEVER change, add, remove, translate, or reorder ANY spoken word from the original text. Keep the exact language and script.\n' +
+    '2. Choose cues that genuinely match the meaning and emotion:\n' +
+    '   - <chuckle> or <laugh> or <giggle> for witty, warm, playful, funny, or ironic moments\n' +
+    '   - <sigh> for tired, relieved, nostalgic, honest, emotional, or reflective moments\n' +
+    '   - <gasp> for shocking reveals, amazement, or sudden plot twists\n' +
+    '   - <breath> and <short pause> before key takeaways, heartfelt lines, or natural sentence transitions\n' +
+    '3. Aim for natural density: 1-2 cues for a short sentence, and 3-6 varied cues per paragraph (include emotional cues like <chuckle> or <sigh> where appropriate, not just <breath>).\n' +
+    '4. Insert ONLY standalone tags (e.g. <chuckle> or <sigh>) — NEVER wrap words or write closing tags like </chuckle> or </sigh>.\n' +
+    '5. Output ONLY the tagged transcript text with zero commentary, quotes, or markdown fences.';
 
   const prompt =
     `Speaking style: ${styleInstruction || 'Natural, warm, expressive human conversation'}\n\n` +
-    `Transcript:\n${normalized}`;
+    `Transcript:\n${cleanSource}`;
 
-  try {
-    const response = await textAi.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: prompt,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      },
-    });
+  const sourceWordSig = normalizeWordsForCompare(cleanSource);
+  const directorModels: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ];
 
-    const candidate = (response.text ?? '')
-      .replace(/^```[\w-]*\n?/g, '')
-      .replace(/\n?```$/g, '')
-      .trim();
+  let bestFallback: { text: string; cues: string[]; modelUsed: string } | null = null;
 
-    if (!candidate) return normalized;
+  for (const candidate of directorModels) {
+    try {
+      const response = await textAi.models.generateContent({
+        model: candidate.model,
+        contents: prompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+        },
+      });
 
-    // Strip any unknown angle-bracket tags just in case
-    const cleaned = candidate.replace(
-      /<(?!\/?(?:chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>)[^>]+>/gi,
-      ''
-    );
+      const rawCandidate = (response.text ?? '')
+        .replace(/^```[\w-]*\n?/g, '')
+        .replace(/\n?```$/g, '')
+        .trim();
 
-    // Strictly verify that spoken words were preserved verbatim
-    if (stripVocalTagsForCompare(cleaned) === stripVocalTagsForCompare(normalized)) {
-      return cleaned;
+      if (!rawCandidate) continue;
+
+      // Strip any closing tags (</chuckle>) and any unsupported angle-bracket tags
+      const cleaned = normalizeVocalTags(rawCandidate)
+        .replace(
+          /<(?!(?:chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>)[^>]+>/gi,
+          ''
+        )
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/ ([.,!?;:।॥])/g, '$1')
+        .trim();
+
+      // Verify spoken words are preserved verbatim (punctuation/spacing tolerant)
+      if (normalizeWordsForCompare(cleaned) !== sourceWordSig) {
+        continue;
+      }
+
+      const cues = extractVocalCues(cleaned);
+      if (cues.length > 0) {
+        return { text: cleaned, cues, modelUsed: candidate.model };
+      }
+
+      // If text is long enough to deserve cues and first model returned 0 cues, try the next model
+      bestFallback = { text: cleaned, cues, modelUsed: candidate.model };
+      if (cleanSource.length < 25) {
+        return bestFallback;
+      }
+    } catch {
+      // Try next candidate model
     }
-
-    return normalized;
-  } catch {
-    return normalized;
   }
+
+  return bestFallback ?? { text: cleanSource, cues: [], modelUsed: null };
 }
 
 function buildHumanStyleMetadata(
@@ -655,6 +713,51 @@ async function createServer() {
     });
   });
 
+  app.post('/api/auto-cues', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: 'Gemini API key is not configured on the server. Please check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { text?: string; styleInstruction?: string | null };
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    const styleInstruction =
+      typeof body.styleInstruction === 'string' && body.styleInstruction.trim().length > 0
+        ? body.styleInstruction.trim().slice(0, 320)
+        : null;
+
+    if (!rawText) {
+      res.status(400).json({ error: 'Enter a script first so AI can place human vocal cues.' });
+      return;
+    }
+
+    if (rawText.length > 15000) {
+      res.status(400).json({ error: 'Script is too long for single-pass AI cue placement.' });
+      return;
+    }
+
+    try {
+      const result = await enrichTextWithHumanCues(rawText, styleInstruction, {
+        forceReanalyze: true,
+      });
+      res.json({
+        text: result.text,
+        cuesAdded: result.cues,
+        modelUsed: result.modelUsed,
+      });
+    } catch (err) {
+      const status = getHttpStatusFromError(err);
+      const message = getErrorMessage(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: message || 'Unable to analyze script for vocal cues right now.',
+      });
+    }
+  });
+
   app.post('/api/tts', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
 
@@ -703,10 +806,11 @@ async function createServer() {
       }
     });
 
-    // Enrich with realistic inline human vocal cues (<breath>, <chuckle>, <sigh>, <short pause>) when Human Realism is enabled
-    const enrichedText = humanRealism
+    // AI Vocal Director: automatically weaves realistic human cues (<chuckle>, <sigh>, <breath>, <gasp>, <short pause>) when Human Realism is enabled
+    const cueResult = humanRealism
       ? await enrichTextWithHumanCues(rawText, styleInstruction)
-      : normalizeVocalTags(rawText);
+      : { text: normalizeVocalTags(rawText), cues: [] as string[], modelUsed: null };
+    const enrichedText = cueResult.text;
 
     if (clientDisconnected || res.writableEnded) return;
 
@@ -767,6 +871,7 @@ async function createServer() {
         res.json({
           ...result,
           directedText: enrichedText,
+          cuesAdded: cueResult.cues,
           exhaustedModels: getActiveExhaustedModels(),
           serverQuota,
         });

@@ -634,6 +634,9 @@ export default function App() {
               }}
               onSelectSampleLanguage={(code) => setLanguageCode(code)}
               onOpenAiAssist={() => setScriptAssistOpen(true)}
+              humanRealism={settings.humanRealism}
+              isRoboticVoice={Boolean(getVoiceByName(voiceName).robotDspProfile)}
+              styleHint={customStyle.trim() || stylePreset}
               disabled={isGenerating}
             />
           </div>

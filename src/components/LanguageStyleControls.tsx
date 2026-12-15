@@ -151,7 +151,7 @@ export const LanguageStyleControls: React.FC<LanguageStyleControlsProps> = ({
             <p className="text-[11px] text-studio-muted mt-0.5 leading-relaxed">
               {isRoboticVoice
                 ? 'Active for this robotic pack — metallic resonance and synthetic cadence applied (human breaths & chuckles paused).'
-                : 'Automatically adds natural breaths, chuckles, sighs, and pauses using flagship Gemini 3.8 Flash TTS.'}
+                : 'AI automatically analyzes your script and inserts natural chuckles, sighs, breaths, gasps, and pauses where they fit best.'}
             </p>
           </div>
           <button

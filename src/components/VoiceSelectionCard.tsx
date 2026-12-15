@@ -82,8 +82,8 @@ export const VoiceSelectionCard: React.FC<VoiceSelectionCardProps> = ({
             </span>
             <span className="text-[11px] font-medium text-studio-muted whitespace-nowrap">
               {voice.voiceGender
-                ? `${voice.category} · ${voice.voiceGender}`
-                : voice.category}
+                ? `${voice.categoryLabel ?? voice.category} · ${voice.voiceGender}`
+                : (voice.categoryLabel ?? voice.category)}
             </span>
           </div>
           <p className="text-xs text-studio-muted truncate mt-0.5">

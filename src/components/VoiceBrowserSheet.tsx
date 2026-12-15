@@ -67,17 +67,21 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
         voice.name.toLowerCase().includes(q) ||
         voice.characteristics.toLowerCase().includes(q) ||
         voice.category.toLowerCase().includes(q) ||
+        (voice.categoryLabel?.toLowerCase().includes(q) ?? false) ||
         (voice.voiceGender?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [query, category]);
+
+  const roboticCount = STUDIO_VOICES.filter((v) => v.category === 'Robotic').length;
+  const humanCount = STUDIO_VOICES.length - roboticCount;
 
   return (
     <StudioSheet
       open={open}
       onClose={onClose}
       title="Voice Library"
-      subtitle="30 human + 4 robotic voices with cached instant preview"
+      subtitle={`${humanCount} human + ${roboticCount} robotic & cyber-AI voices with cached instant preview`}
       maxWidthClass="md:max-w-2xl"
     >
       {/* Sticky Search & Category Filters */}
@@ -196,8 +200,8 @@ export const VoiceBrowserSheet: React.FC<VoiceBrowserSheetProps> = ({
                       </span>
                       <span className="text-[11px] text-studio-muted whitespace-nowrap">
                         {voice.voiceGender
-                          ? `${voice.category} · ${voice.voiceGender}`
-                          : voice.category}
+                          ? `${voice.categoryLabel ?? voice.category} · ${voice.voiceGender}`
+                          : (voice.categoryLabel ?? voice.category)}
                       </span>
                       {isSelected && (
                         <Check className="w-3.5 h-3.5 text-studio-accent shrink-0" />

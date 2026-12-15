@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ClipboardPaste, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ClipboardPaste,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
 import {
   CHUNK_THRESHOLD,
   MAX_SCRIPT_LENGTH,
@@ -7,13 +14,19 @@ import {
   formatEstimatedDuration,
   splitIntoChunks,
 } from '../lib/audioEngine';
-import { HUMAN_VOCAL_CUES, SAMPLE_SCRIPTS } from '../data/studioCatalog';
+import { SAMPLE_SCRIPTS } from '../data/studioCatalog';
+
+const VOCAL_CUE_REGEX =
+  /<(chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>/gi;
 
 interface ScriptEditorCardProps {
   value: string;
   onChange: (value: string) => void;
   onSelectSampleLanguage?: (languageCode: string | null) => void;
   onOpenAiAssist?: () => void;
+  humanRealism?: boolean;
+  isRoboticVoice?: boolean;
+  styleHint?: string;
   disabled?: boolean;
 }
 
@@ -22,18 +35,28 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
   onChange,
   onSelectSampleLanguage,
   onOpenAiAssist,
+  humanRealism = true,
+  isRoboticVoice = false,
+  styleHint,
   disabled = false,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [undoSnapshot, setUndoSnapshot] = useState<string | null>(null);
+  const [cueUndoSnapshot, setCueUndoSnapshot] = useState<string | null>(null);
+  const [isAnalyzingCues, setIsAnalyzingCues] = useState(false);
+  const [cueFeedback, setCueFeedback] = useState<string | null>(null);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   const pasteTimerRef = useRef<number | null>(null);
+  const cueTimerRef = useRef<number | null>(null);
+  const cueAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
       if (pasteTimerRef.current) window.clearTimeout(pasteTimerRef.current);
+      if (cueTimerRef.current) window.clearTimeout(cueTimerRef.current);
+      cueAbortRef.current?.abort();
     };
   }, []);
 
@@ -85,26 +108,91 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
     }
   };
 
-  const handleInsertVocalCue = (tag: string) => {
-    if (disabled) return;
-    const el = textareaRef.current;
-    const start = el?.selectionStart ?? value.length;
-    const end = el?.selectionEnd ?? value.length;
-    const before = value.slice(0, start);
-    const after = value.slice(end);
-    const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
-    const needsTrailingSpace = after.length === 0 || !/^\s/.test(after);
-    const insertion = `${needsLeadingSpace ? ' ' : ''}${tag}${needsTrailingSpace ? ' ' : ''}`;
-    const next = `${before}${insertion}${after}`.slice(0, MAX_SCRIPT_LENGTH);
-    onChange(next);
-    if (undoSnapshot !== null) setUndoSnapshot(null);
-    requestAnimationFrame(() => {
-      if (el) {
-        const cursor = Math.min(next.length, start + insertion.length);
-        el.focus();
-        el.setSelectionRange(cursor, cursor);
+  const existingCueCount = useMemo(() => {
+    const matches = value.match(VOCAL_CUE_REGEX);
+    return matches ? matches.length : 0;
+  }, [value]);
+
+  const handleAutoPlaceCues = async () => {
+    if (disabled || isAnalyzingCues || isRoboticVoice) return;
+    const trimmed = value.trim();
+    if (trimmed.length < 12) {
+      setCueFeedback('Add a bit more text for AI cues');
+      if (cueTimerRef.current) window.clearTimeout(cueTimerRef.current);
+      cueTimerRef.current = window.setTimeout(() => setCueFeedback(null), 2600);
+      return;
+    }
+
+    cueAbortRef.current?.abort();
+    const controller = new AbortController();
+    cueAbortRef.current = controller;
+    setIsAnalyzingCues(true);
+    setCueFeedback(null);
+
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    try {
+      const res = await fetch('/api/auto-cues', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: value,
+          styleInstruction: styleHint || null,
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        text?: string;
+        cuesAdded?: string[];
+        error?: string;
+      };
+
+      if (!res.ok || !payload.text) {
+        throw new Error(payload.error || 'Could not place AI cues right now.');
       }
-    });
+
+      const count = payload.cuesAdded?.length ?? 0;
+      if (count > 0 && payload.text !== value) {
+        setCueUndoSnapshot(value);
+        onChange(payload.text.slice(0, MAX_SCRIPT_LENGTH));
+        setCueFeedback(`AI placed ${count} human ${count === 1 ? 'cue' : 'cues'}`);
+      } else {
+        setCueFeedback('Script already has natural rhythm');
+      }
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        setCueFeedback(
+          err instanceof Error ? err.message : 'Unable to place AI cues right now.'
+        );
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      setIsAnalyzingCues(false);
+      if (cueTimerRef.current) window.clearTimeout(cueTimerRef.current);
+      cueTimerRef.current = window.setTimeout(() => setCueFeedback(null), 4000);
+    }
+  };
+
+  const handleUndoCues = () => {
+    if (cueUndoSnapshot !== null) {
+      onChange(cueUndoSnapshot);
+      setCueUndoSnapshot(null);
+      setCueFeedback(null);
+    }
+  };
+
+  const handleStripCues = () => {
+    if (disabled || existingCueCount === 0) return;
+    setCueUndoSnapshot(value);
+    const cleaned = value
+      .replace(VOCAL_CUE_REGEX, ' ')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/ ([.,!?;:।॥])/g, '$1')
+      .trim();
+    onChange(cleaned);
+    setCueFeedback('Removed inline cues (AI still adds them on generate)');
+    if (cueTimerRef.current) window.clearTimeout(cueTimerRef.current);
+    cueTimerRef.current = window.setTimeout(() => setCueFeedback(null), 3500);
   };
 
   const nearLimit = charCount > MAX_SCRIPT_LENGTH * 0.9;
@@ -186,6 +274,7 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
           value={value}
           onChange={(e) => {
             if (undoSnapshot !== null) setUndoSnapshot(null);
+            if (cueUndoSnapshot !== null) setCueUndoSnapshot(null);
             onChange(e.target.value.slice(0, MAX_SCRIPT_LENGTH));
           }}
           disabled={disabled}
@@ -215,23 +304,73 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
             ))}
           </div>
         )}
-        {/* Quick vocal cue insertion strip */}
+        {/* Automatic AI Vocal Cues Strip */}
         {!disabled && (
-          <div className="px-4 sm:px-5 pb-3 pt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <span className="text-[11px] text-studio-muted shrink-0 mr-0.5">
-              Add cue:
-            </span>
-            {HUMAN_VOCAL_CUES.map((cue) => (
-              <button
-                key={cue.tag}
-                type="button"
-                onClick={() => handleInsertVocalCue(cue.tag)}
-                title={`Insert ${cue.tag} at cursor`}
-                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-studio-surface hover:bg-studio-accent-soft hover:text-studio-accent border border-studio-border text-[11px] font-medium text-studio-muted transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-studio-accent"
-              >
-                + {cue.label}
-              </button>
-            ))}
+          <div className="px-4 sm:px-5 pb-3 pt-1 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 text-[11px] text-studio-muted">
+              <Wand2
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  !isRoboticVoice && humanRealism ? 'text-studio-accent' : 'text-studio-muted/70'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {cueFeedback
+                  ? cueFeedback
+                  : isRoboticVoice
+                    ? 'Robotic voice active — human vocal cues paused'
+                    : existingCueCount > 0
+                      ? `${existingCueCount} AI human ${existingCueCount === 1 ? 'cue' : 'cues'} placed in script`
+                      : humanRealism
+                        ? 'AI auto-places chuckles, sighs & breaths when generating'
+                        : 'Turn on Human Realism for automatic AI vocal cues'}
+              </span>
+            </div>
+
+            {!isRoboticVoice && charCount > 0 && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {cueUndoSnapshot !== null && (
+                  <button
+                    type="button"
+                    onClick={handleUndoCues}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-studio-surface hover:bg-studio-surface-hover border border-studio-border text-[11px] font-medium text-studio-muted hover:text-studio-text transition-colors whitespace-nowrap"
+                  >
+                    Undo
+                  </button>
+                )}
+
+                {existingCueCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleStripCues}
+                    disabled={isAnalyzingCues}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-studio-surface hover:bg-studio-surface-hover border border-studio-border text-[11px] font-medium text-studio-muted hover:text-studio-text transition-colors whitespace-nowrap disabled:opacity-40"
+                  >
+                    Strip Cues
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleAutoPlaceCues()}
+                  disabled={isAnalyzingCues || value.trim().length < 12}
+                  title="Let AI analyze emotion and place chuckles, sighs, breaths, and pauses automatically"
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-studio-accent-soft text-studio-accent hover:bg-studio-accent hover:text-studio-on-accent text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-studio-accent"
+                >
+                  {isAnalyzingCues ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>Placing cues...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3 h-3" />
+                      <span>{existingCueCount > 0 ? 'Refresh AI Cues' : 'Preview AI Cues'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
