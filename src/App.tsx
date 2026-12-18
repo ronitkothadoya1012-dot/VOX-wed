@@ -323,8 +323,11 @@ export default function App() {
 
   const handleGenerate = useCallback(async () => {
     const trimmed = script.trim();
-    if (!trimmed) {
-      setSynthError('Enter or paste a script before generating speech.');
+    const spokenOnly = trimmed
+      .replace(/<\/?(?:chuckle|laugh|sigh|breath|gasp|cough|giggle|short pause|long pause)>/gi, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, '');
+    if (!trimmed || !spokenOnly) {
+      setSynthError('Enter some spoken words in your script before generating speech.');
       return;
     }
 

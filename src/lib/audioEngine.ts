@@ -84,6 +84,13 @@ export function splitIntoChunks(input: string, maxChars = CHUNK_THRESHOLD): stri
         if (breakIdx < Math.floor(maxChars * 0.45)) {
           breakIdx = maxChars;
         }
+        // Ensure we never split inside an inline cue tag like <short pause>
+        const candidateSlice = remaining.slice(0, breakIdx);
+        const lastOpenTag = candidateSlice.lastIndexOf('<');
+        const lastCloseTag = candidateSlice.lastIndexOf('>');
+        if (lastOpenTag > lastCloseTag && lastOpenTag > 0) {
+          breakIdx = lastOpenTag;
+        }
         chunks.push(remaining.slice(0, breakIdx).trim());
         remaining = remaining.slice(breakIdx).trim();
       }

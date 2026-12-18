@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -49,6 +50,16 @@ const VALID_VOICES = new Set([
   'Algenib',
   'Zubenelgenubi',
 ]);
+
+// Server-side alias map if a robotic voice persona name is ever sent directly
+const ROBOTIC_VOICE_ALIASES: Record<string, string> = {
+  'LYRA-AI': 'Despina',
+  'ORION-AI': 'Algieba',
+  'ARIA-7': 'Erinome',
+  'NOVA-X': 'Laomedeia',
+  'UNIT-09': 'Iapetus',
+  'TITAN-V': 'Orus',
+};
 
 // Dedicated v1beta TTS client (SDK >= 3.0 defaults to v1, while speechConfig/speechMetadata require v1beta)
 const ttsAi = new GoogleGenAI({
@@ -125,6 +136,29 @@ function normalizeWordsForCompare(input: string): string {
     .toLowerCase();
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function stripTagsAndCheckSpokenContent(input: string): boolean {
+  const spoken = stripAllVocalTags(input).replace(/[^\p{L}\p{N}]+/gu, '');
+  return spoken.length > 0;
+}
+
 /**
  * AI Vocal Director: uses Gemini to analyze emotion, pacing, humor, relief, and emphasis
  * in the script, then automatically weaves realistic Gemini 3.8 inline vocal cues
@@ -134,7 +168,7 @@ function normalizeWordsForCompare(input: string): string {
 async function enrichTextWithHumanCues(
   rawText: string,
   styleInstruction: string | null,
-  options?: { forceReanalyze?: boolean }
+  options?: { forceReanalyze?: boolean; allowSlowFallback?: boolean }
 ): Promise<{ text: string; cues: string[]; modelUsed: string | null }> {
   const normalized = normalizeVocalTags(rawText);
   const existingCues = extractVocalCues(normalized);
@@ -145,7 +179,7 @@ async function enrichTextWithHumanCues(
   }
 
   const cleanSource = options?.forceReanalyze ? stripAllVocalTags(normalized) : normalized;
-  if (cleanSource.length < 12) {
+  if (cleanSource.length < 12 || !stripTagsAndCheckSpokenContent(cleanSource)) {
     return { text: cleanSource, cues: [], modelUsed: null };
   }
 
@@ -170,23 +204,44 @@ async function enrichTextWithHumanCues(
     `Transcript:\n${cleanSource}`;
 
   const sourceWordSig = normalizeWordsForCompare(cleanSource);
-  const directorModels: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  // Fast primary + fast retry on gemini-3.5-flash-lite so TTS is never blocked by slow fallback models
+  const directorAttempts: Array<{
+    model: string;
+    thinkingLevel: ThinkingLevel;
+    timeoutMs: number;
+  }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6500 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 6500 },
   ];
+
+  if (options?.allowSlowFallback) {
+    directorAttempts.push({
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: ThinkingLevel.LOW,
+      timeoutMs: 14000,
+    });
+  }
 
   let bestFallback: { text: string; cues: string[]; modelUsed: string } | null = null;
 
-  for (const candidate of directorModels) {
+  for (let i = 0; i < directorAttempts.length; i++) {
+    const candidate = directorAttempts[i];
+    if (i > 0 && candidate.model === 'gemini-3.5-flash-lite') {
+      await sleep(250);
+    }
     try {
-      const response = await textAi.models.generateContent({
-        model: candidate.model,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
-        },
-      });
+      const response = await withTimeout(
+        textAi.models.generateContent({
+          model: candidate.model,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+          },
+        }),
+        candidate.timeoutMs,
+        `Vocal director (${candidate.model})`
+      );
 
       const rawCandidate = (response.text ?? '')
         .replace(/^```[\w-]*\n?/g, '')
@@ -215,13 +270,12 @@ async function enrichTextWithHumanCues(
         return { text: cleaned, cues, modelUsed: candidate.model };
       }
 
-      // If text is long enough to deserve cues and first model returned 0 cues, try the next model
       bestFallback = { text: cleaned, cues, modelUsed: candidate.model };
       if (cleanSource.length < 25) {
         return bestFallback;
       }
     } catch {
-      // Try next candidate model
+      // Try next fast attempt cleanly
     }
   }
 
@@ -272,17 +326,25 @@ interface ServerModelLedger {
   usedChars: number;
   usedWords: number;
   exhaustedToday: boolean;
+  exhaustedAt: number | null;
   detectedLimit: number | null;
 }
 
 interface ServerQuotaLedger {
   pacificDate: string;
+  keyFingerprint: string;
   models: Record<ServerModelId, ServerModelLedger>;
 }
 
 const QUOTA_LEDGER_PATH = path.join(os.tmpdir(), 'vox-studio-quota-ledger.json');
 const modelCooldownUntil = new Map<string, number>();
 const modelDailyExhaustedInfo = new Map<string, { info: ExhaustedModelInfo; until: number }>();
+
+function getApiKeyFingerprint(): string {
+  const key = process.env.GEMINI_API_KEY || '';
+  if (!key) return 'none';
+  return crypto.createHash('sha256').update(key).digest('hex').slice(0, 12);
+}
 
 function getPacificDateKey(date = new Date()): string {
   try {
@@ -300,12 +362,14 @@ function getPacificDateKey(date = new Date()): string {
 function createEmptyLedger(pacificDate: string): ServerQuotaLedger {
   return {
     pacificDate,
+    keyFingerprint: getApiKeyFingerprint(),
     models: {
       'gemini-3.8-flash-lite-tts': {
         usedRequests: 0,
         usedChars: 0,
         usedWords: 0,
         exhaustedToday: false,
+        exhaustedAt: null,
         detectedLimit: null,
       },
       'gemini-3.8-flash-tts': {
@@ -313,6 +377,7 @@ function createEmptyLedger(pacificDate: string): ServerQuotaLedger {
         usedChars: 0,
         usedWords: 0,
         exhaustedToday: false,
+        exhaustedAt: null,
         detectedLimit: null,
       },
     },
@@ -321,11 +386,16 @@ function createEmptyLedger(pacificDate: string): ServerQuotaLedger {
 
 function loadQuotaLedger(): ServerQuotaLedger {
   const todayPT = getPacificDateKey();
+  const keyFp = getApiKeyFingerprint();
   try {
     if (fs.existsSync(QUOTA_LEDGER_PATH)) {
       const raw = fs.readFileSync(QUOTA_LEDGER_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Partial<ServerQuotaLedger>;
-      if (parsed.pacificDate === todayPT && parsed.models) {
+      if (
+        parsed.pacificDate === todayPT &&
+        (!parsed.keyFingerprint || parsed.keyFingerprint === keyFp) &&
+        parsed.models
+      ) {
         const base = createEmptyLedger(todayPT);
         for (const id of [
           'gemini-3.8-flash-lite-tts',
@@ -337,6 +407,10 @@ function loadQuotaLedger(): ServerQuotaLedger {
               usedChars: Math.max(0, Number(parsed.models[id].usedChars) || 0),
               usedWords: Math.max(0, Number(parsed.models[id].usedWords) || 0),
               exhaustedToday: Boolean(parsed.models[id].exhaustedToday),
+              exhaustedAt:
+                typeof parsed.models[id].exhaustedAt === 'number'
+                  ? parsed.models[id].exhaustedAt
+                  : null,
               detectedLimit:
                 typeof parsed.models[id].detectedLimit === 'number'
                   ? parsed.models[id].detectedLimit
@@ -357,7 +431,8 @@ let quotaLedger: ServerQuotaLedger = loadQuotaLedger();
 
 function ensureTodayLedger(): ServerQuotaLedger {
   const todayPT = getPacificDateKey();
-  if (quotaLedger.pacificDate !== todayPT) {
+  const keyFp = getApiKeyFingerprint();
+  if (quotaLedger.pacificDate !== todayPT || quotaLedger.keyFingerprint !== keyFp) {
     quotaLedger = createEmptyLedger(todayPT);
     modelCooldownUntil.clear();
     modelDailyExhaustedInfo.clear();
@@ -395,6 +470,7 @@ function recordLedgerSuccess(model: string, text: string): ServerQuotaLedger {
     rec.usedChars += text.length;
     rec.usedWords += countWordsServer(text);
     rec.exhaustedToday = false;
+    rec.exhaustedAt = null;
     persistQuotaLedger();
   }
   return ledger;
@@ -412,9 +488,21 @@ function recordLedgerDailyExhausted(
       rec.usedRequests = Math.max(rec.usedRequests, quotaLimit);
     }
     rec.exhaustedToday = true;
+    rec.exhaustedAt = Date.now();
     persistQuotaLedger();
   }
   return ledger;
+}
+
+function isModelBlockedToday(model: ServerModelId): boolean {
+  const ledger = ensureTodayLedger();
+  const rec = ledger.models[model];
+  if (!rec.exhaustedToday) return false;
+  // Re-probe at most once per hour in case the user upgraded billing on the same key
+  if (rec.exhaustedAt && Date.now() - rec.exhaustedAt > 60 * 60 * 1000) {
+    return false;
+  }
+  return true;
 }
 
 function parseRetrySeconds(msg: string): number | null {
@@ -520,6 +608,10 @@ async function synthesizeWithModel(params: {
 
       if (!audioPart?.inlineData?.data) {
         const finishReason = response.candidates?.[0]?.finishReason;
+        if (attempt < 1) {
+          await sleep(300);
+          continue;
+        }
         throw new Error(
           finishReason
             ? `No audio returned by model (finish reason: ${finishReason}).`
@@ -650,24 +742,37 @@ async function createServer() {
       }
     });
 
-    const scriptModels: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+    const scriptAttempts: Array<{
+      model: string;
+      thinkingLevel: ThinkingLevel;
+      timeoutMs: number;
+    }> = [
+      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12000 },
+      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 12000 },
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22000 },
     ];
 
     let lastError: unknown = null;
 
-    for (const candidate of scriptModels) {
+    for (let i = 0; i < scriptAttempts.length; i++) {
+      const candidate = scriptAttempts[i];
       if (clientDisconnected || res.writableEnded) return;
+      if (i > 0 && candidate.model === 'gemini-3.5-flash-lite') {
+        await sleep(350);
+      }
       try {
-        const response = await textAi.models.generateContent({
-          model: candidate.model,
-          contents: prompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
-          },
-        });
+        const response = await withTimeout(
+          textAi.models.generateContent({
+            model: candidate.model,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+            },
+          }),
+          candidate.timeoutMs,
+          `Script assist (${candidate.model})`
+        );
 
         const generatedText = (response.text ?? '')
           .replace(/^```[\w-]*\n?/g, '')
@@ -743,6 +848,7 @@ async function createServer() {
     try {
       const result = await enrichTextWithHumanCues(rawText, styleInstruction, {
         forceReanalyze: true,
+        allowSlowFallback: true,
       });
       res.json({
         text: result.text,
@@ -770,7 +876,8 @@ async function createServer() {
 
     const body = (req.body ?? {}) as TTSRequestBody;
     const rawText = typeof body.text === 'string' ? body.text.trim() : '';
-    const voiceName = typeof body.voiceName === 'string' ? body.voiceName.trim() : 'Kore';
+    const requestedVoice = typeof body.voiceName === 'string' ? body.voiceName.trim() : 'Kore';
+    const voiceName = ROBOTIC_VOICE_ALIASES[requestedVoice] ?? requestedVoice;
     const languageCode =
       typeof body.languageCode === 'string' && body.languageCode.trim().length > 0
         ? body.languageCode.trim()
@@ -780,11 +887,15 @@ async function createServer() {
         ? body.styleInstruction.trim().slice(0, 320)
         : null;
     const humanRealism = body.humanRealism !== false;
-    const modelPreference =
-      body.modelPreference === 'lite' && !humanRealism ? 'lite' : body.modelPreference === 'lite' ? 'lite' : 'expressive';
+    const modelPreference = body.modelPreference === 'lite' ? 'lite' : 'expressive';
 
     if (!rawText) {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
+      return;
+    }
+
+    if (!stripTagsAndCheckSpokenContent(rawText)) {
+      res.status(400).json({ error: 'Enter some spoken words alongside vocal cue tags.' });
       return;
     }
 
@@ -794,40 +905,9 @@ async function createServer() {
     }
 
     if (!VALID_VOICES.has(voiceName)) {
-      res.status(400).json({ error: `Unsupported voice "${voiceName}".` });
+      res.status(400).json({ error: `Unsupported voice "${requestedVoice}".` });
       return;
     }
-
-    // Listen on res (NOT req — in Node 16+, req emits 'close' as soon as the POST body finishes reading!)
-    let clientDisconnected = false;
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-      }
-    });
-
-    // AI Vocal Director: automatically weaves realistic human cues (<chuckle>, <sigh>, <breath>, <gasp>, <short pause>) when Human Realism is enabled
-    const cueResult = humanRealism
-      ? await enrichTextWithHumanCues(rawText, styleInstruction)
-      : { text: normalizeVocalTags(rawText), cues: [] as string[], modelUsed: null };
-    const enrichedText = cueResult.text;
-
-    if (clientDisconnected || res.writableEnded) return;
-
-    const effectiveStyleMetadata = buildHumanStyleMetadata(
-      styleInstruction,
-      humanRealism
-    );
-
-    // Flagship gemini-3.8-flash-tts renders human vocal bursts (<chuckle>, <sigh>, <breath>) best
-    const primaryModel =
-      humanRealism || modelPreference === 'expressive'
-        ? 'gemini-3.8-flash-tts'
-        : 'gemini-3.8-flash-lite-tts';
-    const fallbackModel =
-      primaryModel === 'gemini-3.8-flash-lite-tts'
-        ? 'gemini-3.8-flash-tts'
-        : 'gemini-3.8-flash-lite-tts';
 
     const getActiveExhaustedModels = (): ExhaustedModelInfo[] => {
       const currentNow = Date.now();
@@ -842,14 +922,59 @@ async function createServer() {
       return out;
     };
 
-    // Prefer a model that is not currently cooled down from a daily quota 429
+    // Flagship gemini-3.8-flash-tts renders human vocal bursts (<chuckle>, <sigh>, <breath>) best
+    const primaryModel: ServerModelId =
+      humanRealism || modelPreference === 'expressive'
+        ? 'gemini-3.8-flash-tts'
+        : 'gemini-3.8-flash-lite-tts';
+    const fallbackModel: ServerModelId =
+      primaryModel === 'gemini-3.8-flash-lite-tts'
+        ? 'gemini-3.8-flash-tts'
+        : 'gemini-3.8-flash-lite-tts';
+
+    // Skip models already confirmed exhausted for the current Pacific day so we don't log doomed 429 requests
     const now = Date.now();
-    const primaryCooledDown = (modelCooldownUntil.get(primaryModel) ?? 0) > now;
-    const fallbackCooledDown = (modelCooldownUntil.get(fallbackModel) ?? 0) > now;
-    const modelsToTry =
-      primaryCooledDown && !fallbackCooledDown
-        ? [fallbackModel, primaryModel]
-        : [primaryModel, fallbackModel];
+    const primaryBlocked =
+      isModelBlockedToday(primaryModel) || (modelCooldownUntil.get(primaryModel) ?? 0) > now;
+    const fallbackBlocked =
+      isModelBlockedToday(fallbackModel) || (modelCooldownUntil.get(fallbackModel) ?? 0) > now;
+
+    if (primaryBlocked && fallbackBlocked) {
+      res.status(429).json({
+        error:
+          'Daily Free Tier limit reached on both TTS models. Quota resets at midnight Pacific Time. Upgrade to a billing-enabled API key in Settings > Secrets for higher limits.',
+        exhaustedModels: getActiveExhaustedModels(),
+        serverQuota: ensureTodayLedger(),
+      });
+      return;
+    }
+
+    const modelsToTry: ServerModelId[] = [];
+    if (!primaryBlocked) modelsToTry.push(primaryModel);
+    if (!fallbackBlocked) modelsToTry.push(fallbackModel);
+
+    // Listen on res (NOT req — in Node 16+, req emits 'close' as soon as the POST body finishes reading!)
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
+    // AI Vocal Director: automatically weaves realistic human cues (<chuckle>, <sigh>, <breath>, <gasp>, <short pause>) when Human Realism is enabled
+    const cueResult = humanRealism
+      ? await enrichTextWithHumanCues(rawText, styleInstruction, {
+          allowSlowFallback: false,
+        })
+      : { text: normalizeVocalTags(rawText), cues: [] as string[], modelUsed: null };
+    const enrichedText = cueResult.text;
+
+    if (clientDisconnected || res.writableEnded) return;
+
+    const effectiveStyleMetadata = buildHumanStyleMetadata(
+      styleInstruction,
+      humanRealism
+    );
 
     let lastError: unknown = null;
     const rateLimitMessages: string[] = [];
@@ -885,13 +1010,17 @@ async function createServer() {
           if (/per day|PerDay/i.test(msg)) {
             const retryAfterSec = parseRetrySeconds(msg);
             const quotaLimit = parseQuotaLimit(msg);
-            const until = Date.now() + Math.max(10 * 60 * 1000, (retryAfterSec ?? 600) * 1000);
-            modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
+            const cooldownMs = Math.max(60 * 60 * 1000, (retryAfterSec ?? 3600) * 1000);
+            const until = Date.now() + cooldownMs;
+            modelCooldownUntil.set(model, until);
             modelDailyExhaustedInfo.set(model, {
               info: { model, quotaLimit, retryAfterSec },
               until,
             });
             recordLedgerDailyExhausted(model, quotaLimit);
+          } else if (/per minute|PerMinute/i.test(msg)) {
+            // Brief 45s cooldown on PerMinute burst so concurrent requests route to the alternate model
+            modelCooldownUntil.set(model, Date.now() + 45 * 1000);
           }
         }
         // Do not fail over on authentication/permission errors
@@ -925,6 +1054,11 @@ async function createServer() {
     res.status(status >= 400 && status < 600 ? status : 500).json({
       error: message || 'Unable to synthesize speech right now. Please try again.',
     });
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   const httpServer = http.createServer(app);

@@ -182,9 +182,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
           files: [file],
         });
         return;
-      } catch {
-        // User cancelled share sheet
-        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to WAV download if share API is blocked in an embedded context
       }
     }
     handleDownload();

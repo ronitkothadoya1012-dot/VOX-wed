@@ -52,6 +52,12 @@ export const ScriptEditorCard: React.FC<ScriptEditorCardProps> = ({
   const cueAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (disabled) {
+      cueAbortRef.current?.abort();
+    }
+  }, [disabled]);
+
+  useEffect(() => {
     return () => {
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
       if (pasteTimerRef.current) window.clearTimeout(pasteTimerRef.current);

@@ -138,7 +138,7 @@ export const ScriptAssistSheet: React.FC<ScriptAssistSheetProps> = ({
     const timer = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 35_000);
+    }, 40_000);
 
     setError(null);
     setLoading(true);
